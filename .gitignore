@@ -1,0 +1,7 @@
+__pycache__/
+*.egg-info/
+build/
+.pytest_cache/
+*.gcda
+*.gcno
+bench/results/runs/
