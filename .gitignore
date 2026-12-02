@@ -5,3 +5,4 @@ build/
 *.gcda
 *.gcno
 bench/results/runs/
+examples/.agent-*/

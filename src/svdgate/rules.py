@@ -336,6 +336,18 @@ class Checker:
                     if (abs(pct(tclk / (psc * (arr + 1)), target)) <= tol if psc else False) or \
                        (abs(pct(tclk / ((psc + 1) * arr), target)) <= tol if arr else False):
                         fix = (fix or "") + "; looks like an off-by-one: the counter divides by PSC+1 and ARR+1"
+                if ok and actual and err != 0.0:
+                    best = best_psc_arr(tclk, target, arr_f.width)
+                    if best and best[2] == target:
+                        obo = ((psc and tclk / (psc * (arr + 1)) == target) or
+                               (arr and tclk / ((psc + 1) * arr) == target))
+                        self.r.add(Finding(WARN, f"{chk}.rate_exact", f"{name}.PSC/ARR",
+                                           f"rate is {err:+.3f}% off although {target:g} Hz divides exactly" +
+                                           ("; looks like an off-by-one (the counter divides by PSC+1 and ARR+1)"
+                                            if obo else ""),
+                                           f"{target:g} Hz", f"{actual:.6g} Hz",
+                                           f"{name}_PSC={best[0]}, {name}_ARR={best[1]}",
+                                           self.rf.last_writer(f"{name}.ARR")))
                 self.r.add(Finding(PASS if ok else FAIL, f"{chk}.rate", f"{name}.PSC/ARR",
                                    f"update rate {actual:.6g} Hz from PSC={psc}, ARR={arr} at {mhz(tclk)} "
                                    f"(error {err:+.3f}%)" if actual else f"ARR=0 stops {name}",

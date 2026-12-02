@@ -52,7 +52,7 @@ def run_coverage(project: str | Path, cfg: dict | None = None, cc: str = "gcc") 
             rep.add(Finding(FAIL, "coverage.build", "link", p.stderr.strip()[:1500]))
             return rep
         run = subprocess.run([str(exe)], capture_output=True, text=True, cwd=td, timeout=120)
-        tail = (run.stdout + run.stderr).strip()[-1500:]
+        tail = (run.stdout + run.stderr).replace(str(project) + "/", "").strip()[-1500:]
         rep.add(Finding(PASS if run.returncode == 0 else FAIL, "coverage.tests", "unit tests",
                         "host unit tests " + ("passed" if run.returncode == 0 else f"failed (exit {run.returncode})"),
                         actual=None if run.returncode == 0 else tail))

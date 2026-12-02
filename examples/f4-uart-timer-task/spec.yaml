@@ -1,0 +1,63 @@
+# Agent task: write src/main.c and src/util.c (prototypes in src/util.h,
+# host tests in tests/test_util.c) so that every gate passes.
+task: >
+  STM32F407 Discovery, 8 MHz HSE. Run SYSCLK at 168 MHz from the PLL, APB1 at 42 MHz,
+  APB2 at 84 MHz. USART2 TX on PA2 (AF7) at 115200 8N1; print "boot ok". Start TIM2 with
+  an update interrupt at 1 kHz; after 10 ticks print "timer ok <ticks>" and switch on the
+  green LED on PD12.
+
+# What the hardware must end up doing. svd-gate checks the register state the
+# firmware leaves behind against this, field by field.
+device: STM32F407VG
+family: stm32f4
+clocks:
+  hse_hz: 8000000          # Discovery board crystal
+  sysclk_hz: 168000000
+  hclk_hz: 168000000
+  pclk1_hz: 42000000
+  pclk2_hz: 84000000
+
+peripherals:
+  USART2:
+    kind: usart
+    baud: 115200
+    data_bits: 8
+    parity: none
+    stop_bits: 1
+    tx: true
+    pins:
+      tx: {pin: PA2, af: 7}
+  TIM2:
+    kind: timer
+    update_hz: 1000
+    irq: true
+
+pins:
+  PD12: {mode: output, otype: push-pull, level: high}   # green LED
+
+# What a behaviour-only checker would look at (UART text and pins in the simulator).
+behavior:
+  run_seconds: 0.5
+  uart:
+    usart2: ["boot ok", "timer ok"]
+  pins:
+    PD12: high
+
+build:
+  sources: ["src/*.c"]
+  include: ["src"]
+  linker_script: link.ld
+  elf: build/firmware.elf
+
+sim:
+  platform: stm32f4_discovery
+
+misra:
+  sources: ["src/*.c"]
+  max_violations: 0
+  suppress: ["2.5", "8.4", "11.4", "21.2", "8.7"]  # documented deviations, see README
+
+coverage:
+  sources: ["src/util.c"]
+  tests: ["tests/test_util.c"]
+  min_line_pct: 90

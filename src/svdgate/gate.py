@@ -19,8 +19,9 @@ def load_spec(path_or_text) -> dict:
         spec = path_or_text
         base = Path.cwd()
     else:
-        p = Path(path_or_text)
-        if p.exists():
+        text = str(path_or_text)
+        p = Path(text)
+        if "\n" not in text and len(text) < 4096 and p.exists():
             spec = yaml.safe_load(p.read_text()) or {}
             base = p.parent
         else:

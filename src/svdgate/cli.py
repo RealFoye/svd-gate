@@ -154,7 +154,8 @@ def main(argv=None) -> int:
     p.add_argument("--oracle", choices=["behavior", "full"], default="full",
                    help="behavior = UART/pins only; full = behavior + registers + misra + coverage")
     p.add_argument("--model", default="claude-opus-5-5")
-    p.add_argument("--max-iters", type=int, default=8)
+    p.add_argument("--max-iters", type=int, default=30, help="model turns")
+    p.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh", "max"])
     p.add_argument("--renode")
     p.add_argument("--log", help="write the transcript as JSON Lines")
     p.set_defaults(func=cmd_agent)

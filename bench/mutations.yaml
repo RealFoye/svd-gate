@@ -1,0 +1,207 @@
+# Seeded-bug benchmark for examples/f4-uart-timer.
+#
+# Each entry edits the known-good firmware (exact find/replace in src/main.c)
+# and says what that edit does on a real STM32F407, worked out from RM0090
+# and the Discovery board schematic. These labels are analytic: they have not
+# been checked on a physical board.
+#
+#   label: bug    - the device would misbehave (wrong baud, no output, overclock, ...)
+#          ok     - a different but correct way to meet the spec (false-positive probe)
+#          smell  - works, but is fragile or wasteful; a gate may warn, not fail
+#
+# Categories group the bugs by what a simulation-only oracle can see.
+
+mutations:
+  # ---------------- USART ----------------
+  - id: brr_uses_pclk2
+    label: bug
+    category: usart
+    why: BRR computed from 84 MHz but USART2 runs on APB1 (42 MHz) -> 57600 baud on the wire
+    edits: [{find: "usart_brr_over16(PCLK1_HZ, 115200u)", replace: "usart_brr_over16(84000000u, 115200u)"}]
+  - id: brr_uses_hclk
+    label: bug
+    category: usart
+    why: BRR computed from HCLK -> 28800 baud
+    edits: [{find: "usart_brr_over16(PCLK1_HZ, 115200u)", replace: "usart_brr_over16(HCLK_HZ, 115200u)"}]
+  - id: baud_9600
+    label: bug
+    category: usart
+    why: wrong baud constant
+    edits: [{find: "usart_brr_over16(PCLK1_HZ, 115200u)", replace: "usart_brr_over16(PCLK1_HZ, 9600u)"}]
+  - id: no_usart2_clock
+    label: bug
+    category: usart
+    why: USART2 clock never enabled; registers stay at reset, nothing is sent
+    edits: [{find: "    RCC_APB1ENR |= RCC_APB1ENR_USART2EN;\n", replace: ""}]
+  - id: no_ue
+    label: bug
+    category: usart
+    why: USART not enabled (UE=0)
+    edits: [{find: "USART2_CR1 = USART_CR1_UE | USART_CR1_TE;", replace: "USART2_CR1 = USART_CR1_TE;"}]
+  - id: no_te
+    label: bug
+    category: usart
+    why: transmitter off (TE=0); TXE stays set, data is dropped
+    edits: [{find: "USART2_CR1 = USART_CR1_UE | USART_CR1_TE;", replace: "USART2_CR1 = USART_CR1_UE;"}]
+  - id: parity_on
+    label: bug
+    category: usart
+    why: PCE with M=0 gives 7 data bits + parity, not 8N1
+    edits: [{find: "USART2_CR1 = USART_CR1_UE | USART_CR1_TE;", replace: "USART2_CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_PCE;"}]
+  - id: two_stop_bits
+    label: bug
+    category: usart
+    why: 2 stop bits instead of 1
+    edits: [{find: "USART2_CR2 = 0u; ", replace: "USART2_CR2 = (2u << 12);"}]
+  - id: over8_without_brr
+    label: bug
+    category: usart
+    why: OVER8=1 with a BRR computed for oversampling by 16 -> double baud
+    edits: [{find: "USART2_CR1 = USART_CR1_UE | USART_CR1_TE;", replace: "USART2_CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_OVER8;"}]
+
+  # ---------------- pins ----------------
+  - id: no_gpioa_clock
+    label: bug
+    category: pins
+    why: GPIOA clock off; MODER/AFRL writes are ignored, PA2 never becomes TX
+    edits: [{find: "    RCC_AHB1ENR |= RCC_AHB1ENR_GPIOAEN;\n", replace: ""}]
+  - id: no_af_select
+    label: bug
+    category: pins
+    why: PA2 left on AF0 (system), USART2 TX not routed to the pin
+    edits: [{find: "    GPIO_AFRL(GPIOA_BASE) = (GPIO_AFRL(GPIOA_BASE) & ~(0xFu << 8)) | (7u << 8);   /* AF7 */\n", replace: ""}]
+  - id: wrong_af
+    label: bug
+    category: pins
+    why: AF8 is USART4..6 on this pin, not USART2
+    edits: [{find: "| (7u << 8);   /* AF7 */", replace: "| (8u << 8);   /* AF7 */"}]
+  - id: pa2_as_output
+    label: bug
+    category: pins
+    why: PA2 as plain output instead of alternate function
+    edits: [{find: "| (2u << 4); /* PA2 AF */", replace: "| (1u << 4); /* PA2 AF */"}]
+  - id: led_no_output_mode
+    label: bug
+    category: pins
+    why: PD12 left as input; writing ODR/BSRR does not drive the LED
+    edits: [{find: "    GPIO_MODER(GPIOD_BASE) = (GPIO_MODER(GPIOD_BASE) & ~(3u << 24)) | (1u << 24); /* PD12 output */\n", replace: ""}]
+  - id: no_gpiod_clock
+    label: bug
+    category: pins
+    why: GPIOD clock off; the LED pin is never configured
+    edits: [{find: "    RCC_AHB1ENR |= RCC_AHB1ENR_GPIODEN;\n", replace: ""}]
+  - id: led_wrong_pin
+    label: bug
+    category: pins
+    why: drives PD13 (orange) instead of PD12
+    edits: [{find: "GPIO_BSRR(GPIOD_BASE) = (uint32_t)1u << 12;", replace: "GPIO_BSRR(GPIOD_BASE) = (uint32_t)1u << 13;"}]
+
+  # ---------------- clocks ----------------
+  - id: flash_0ws
+    label: bug
+    category: clock
+    why: 0 wait states at 168 MHz; flash reads fail (needs 5 WS at 3.3 V)
+    edits: [{find: "FLASH_ACR = 5u |", replace: "FLASH_ACR = 0u |"}]
+  - id: flash_3ws
+    label: bug
+    category: clock
+    why: 3 wait states only good to 120 MHz
+    edits: [{find: "FLASH_ACR = 5u |", replace: "FLASH_ACR = 3u |"}]
+  - id: apb1_div2
+    label: bug
+    category: clock
+    why: PPRE1=/2 makes PCLK1 84 MHz, above the 42 MHz limit
+    edits: [{find: "((uint32_t)5u << 10)", replace: "((uint32_t)4u << 10)"}]
+  - id: plln_432
+    label: bug
+    category: clock
+    why: PLLN=432 gives SYSCLK 216 MHz, over the 168 MHz limit
+    edits: [{find: "((uint32_t)336u << 6)", replace: "((uint32_t)432u << 6)"}]
+  - id: pllm_4
+    label: bug
+    category: clock
+    why: PLLM=4 doubles the VCO to 672 MHz, outside 100..432 MHz
+    edits: [{find: "| 8u | ((uint32_t)336u << 6)", replace: "| 4u | ((uint32_t)336u << 6)"}]
+  - id: pll_from_hsi
+    label: bug
+    category: clock
+    why: PLLSRC=HSI (16 MHz) with PLLM=8 -> SYSCLK 336 MHz
+    edits: [{find: "| ((uint32_t)1u << 22) |", replace: "| ((uint32_t)0u << 22) |"}]
+
+  # ---------------- timer / IRQ ----------------
+  - id: timer_clock_1x
+    label: bug
+    category: timer
+    why: forgets the x2 timer clock when APB1 is divided; divisors computed for 42 MHz run at 2 kHz
+    edits: [{find: "#define TIM2_CLK_HZ (2u * PCLK1_HZ)", replace: "#define TIM2_CLK_HZ (PCLK1_HZ)"}]
+  - id: arr_off_by_one
+    label: bug
+    category: timer
+    why: ARR = N instead of N-1 -> 999 Hz
+    edits: [{find: "TIM2_ARR = arr;", replace: "TIM2_ARR = arr + 1u;"}]
+  - id: no_tim2_clock
+    label: bug
+    category: timer
+    why: TIM2 clock off; the timer never counts
+    edits: [{find: "    RCC_APB1ENR |= RCC_APB1ENR_TIM2EN;\n", replace: ""}]
+  - id: no_nvic_enable
+    label: bug
+    category: timer
+    why: TIM2 IRQ not enabled in the NVIC
+    edits: [{find: "    NVIC_ISER0 = (uint32_t)1u << TIM2_IRQn;\n", replace: ""}]
+  - id: no_uie
+    label: bug
+    category: timer
+    why: update interrupt not enabled in DIER
+    edits: [{find: "    TIM2_DIER = TIM_DIER_UIE;\n", replace: ""}]
+
+  # ---------------- equivalent correct variants ----------------
+  - id: ok_led_via_odr
+    label: ok
+    category: equivalent
+    why: ODR read-modify-write instead of BSRR
+    edits: [{find: "GPIO_BSRR(GPIOD_BASE) = (uint32_t)1u << 12;", replace: "GPIO_ODR(GPIOD_BASE) |= (uint32_t)1u << 12;"}]
+  - id: ok_brr_literal
+    label: ok
+    category: equivalent
+    why: BRR 0x16D written as a constant (115068 baud, -0.11 %)
+    edits: [{find: "USART2_BRR = usart_brr_over16(PCLK1_HZ, 115200u);", replace: "USART2_BRR = 0x16Du;"}]
+  - id: ok_over8
+    label: ok
+    category: equivalent
+    why: oversampling by 8 with its own BRR (0x2D5, 115068 baud)
+    edits:
+      - {find: "USART2_BRR = usart_brr_over16(PCLK1_HZ, 115200u);", replace: "USART2_BRR = 0x2D5u;"}
+      - {find: "USART2_CR1 = USART_CR1_UE | USART_CR1_TE;", replace: "USART2_CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_OVER8;"}
+  - id: ok_other_psc_arr
+    label: ok
+    category: equivalent
+    why: PSC=167, ARR=499 is also 1 kHz from 84 MHz
+    edits: [{find: "    TIM2_PSC = psc;\n    TIM2_ARR = arr;\n", replace: "    (void)psc;\n    (void)arr;\n    TIM2_PSC = 167u;\n    TIM2_ARR = 499u;\n"}]
+  - id: ok_pll_m4_n168
+    label: ok
+    category: equivalent
+    why: PLLM=4, PLLN=168 is the same 168 MHz with a 2 MHz VCO input
+    edits: [{find: "| 8u | ((uint32_t)336u << 6)", replace: "| 4u | ((uint32_t)168u << 6)"}]
+  - id: ok_more_wait_states
+    label: ok
+    category: equivalent
+    why: 7 wait states is slower but valid
+    edits: [{find: "FLASH_ACR = 5u |", replace: "FLASH_ACR = 7u |"}]
+  - id: ok_cr2_left_at_reset
+    label: ok
+    category: equivalent
+    why: CR2 reset value already means 1 stop bit
+    edits: [{find: "    USART2_CR2 = 0u; ", replace: "    /* CR2 at reset */"}]
+  - id: ok_rx_also_on
+    label: ok
+    category: equivalent
+    why: receiver enabled too; the spec only requires TX
+    edits: [{find: "USART2_CR1 = USART_CR1_UE | USART_CR1_TE;", replace: "USART2_CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;"}]
+
+  # ---------------- smells ----------------
+  - id: smell_no_ug
+    label: smell
+    category: smell
+    why: PSC is only loaded at the first update, so the first period is 84x too short
+    edits: [{find: "    TIM2_EGR = TIM_EGR_UG;     /* load PSC/ARR now */\n", replace: ""}]

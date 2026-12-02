@@ -1,0 +1,8 @@
+01:28:30.9757 [INFO] rcc: [cpu: 0x8000008] ReadUInt32 from 0x30 (AHB1PeripheralClockEnable), returned 0x0.
+01:28:30.9772 [INFO] rcc: [cpu: 0x8000008] WriteUInt32 to 0x30 (AHB1PeripheralClockEnable), value 0x1.
+01:28:30.9855 [INFO] rcc: [cpu: 0x8000008] ReadUInt32 from 0x40 (APB1PeripheralClockEnable), returned 0x0.
+01:28:30.9855 [INFO] rcc: [cpu: 0x8000008] WriteUInt32 to 0x40 (APB1PeripheralClockEnable), value 0x20000.
+01:28:30.9885 [INFO] usart2: [cpu: 0x8000008] WriteUInt32 to 0x8 (BaudRate), value 0x683.
+01:28:30.9886 [INFO] usart2: [cpu: 0x8000008] WriteUInt32 to 0xC (Control1), value 0x2008.
+01:28:30.9892 [INFO] usart2: [cpu: 0x8000008] ReadUInt32 from 0x0 (Status), returned 0xC0.
+01:28:30.9892 [INFO] usart2: [cpu: 0x8000060] WriteUInt32 to 0x4 (Data), value 0x48.
