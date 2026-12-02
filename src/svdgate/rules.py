@@ -307,8 +307,10 @@ class Checker:
             tol = float(spec.get("tolerance_pct", 0.5))
             tclk = self.clocks.bus(bus, timer=True) if bus else None
             psc = self.rf.field(f"{name}.PSC.PSC")
-            arr_f = self.dev.register(f"{name}.ARR").real_fields[0]
-            arr = self.rf.field(f"{name}.ARR.{arr_f.name}")
+            arr_reg = self.dev.register(f"{name}.ARR")
+            arr_mask = arr_reg.defined_mask or 0xFFFF   # vendor SVDs may split ARR into ARR_H/ARR_L
+            arr = self.rf.value(f"{name}.ARR") & arr_mask
+            arr_bits = arr_mask.bit_length()
             if tclk is None:
                 self.r.add(Finding(WARN, f"{chk}.rate", f"{name}.PSC", "timer clock unknown"))
             else:
@@ -317,7 +319,7 @@ class Checker:
                 ok = abs(err) <= tol
                 fix = None
                 if not ok:
-                    best = best_psc_arr(tclk, target, arr_f.width)
+                    best = best_psc_arr(tclk, target, arr_bits)
                     if best:
                         bp, ba, f_ = best
                         fix = f"{name}_PSC={bp}, {name}_ARR={ba} -> {f_:.6g} Hz at timer clock {mhz(tclk)}"
@@ -337,7 +339,7 @@ class Checker:
                        (abs(pct(tclk / ((psc + 1) * arr), target)) <= tol if arr else False):
                         fix = (fix or "") + "; looks like an off-by-one: the counter divides by PSC+1 and ARR+1"
                 if ok and actual and err != 0.0:
-                    best = best_psc_arr(tclk, target, arr_f.width)
+                    best = best_psc_arr(tclk, target, arr_bits)
                     if best and best[2] == target:
                         obo = ((psc and tclk / (psc * (arr + 1)) == target) or
                                (arr and tclk / ((psc + 1) * arr) == target))
@@ -406,6 +408,10 @@ class Checker:
             if not rmask:
                 continue
             diff = (st.value ^ reg.reset_value) & rmask
+            if diff and st.observed is not None and not (st.value ^ st.observed) & diff:
+                # the firmware wrote back what it read (read-modify-write); the simulator's reset
+                # value differs from the SVD's, which is a model gap, not a firmware bug
+                diff = 0
             if diff:
                 bits = [i for i in range(32) if diff >> i & 1]
                 self.r.add(Finding(WARN, "reserved", reg.qualname(),

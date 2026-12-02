@@ -608,7 +608,9 @@
    },
    "behavior_failures": [],
    "register_failures": [],
-   "register_warnings": []
+   "register_warnings": [
+    "WARN TIM2.PSC/ARR: rate is -0.100% off although 1000 Hz divides exactly; looks like an off-by-one (the counter divides by PSC+1 and ARR+1) [expected 1000 Hz, got 999.001 Hz]\n     fix: TIM2_PSC=0, TIM2_ARR=83999\n     last written near pc=0x80002e0"
+   ]
   }
  },
  {

@@ -1,7 +1,7 @@
-| oracle | bugs caught | false alarms on correct variants |
-|---|---|---|
-| UART + pins only | 3/27 (11%) | 0/8 (0%) |
-| UART + pins + svd-gate | 26/27 (96%) | 0/8 (0%) |
+| oracle | bugs failed | bugs only warned | false alarms on correct variants |
+|---|---|---|---|
+| UART + pins only | 3/27 (11%) | 0 | 0/8 (0%) |
+| UART + pins + svd-gate | 26/27 (96%) | 1 | 0/8 (0%) |
 
 | category | bugs | caught by behavior | caught by svd-gate |
 |---|---|---|---|
@@ -48,7 +48,7 @@
 | pllm_4 | bug | pass | FAIL | FAIL RCC.PLLCFGR.PLLN: PLL PLLN outside limits [expected 100-432 MHz, got VCO 672 MHz] |
 | pll_from_hsi | bug | pass | FAIL | FAIL RCC.PLLCFGR.PLLN: PLL PLLN outside limits [expected 100-432 MHz, got VCO 672 MHz] |
 | timer_clock_1x | bug | pass | FAIL | FAIL TIM2.PSC/ARR: update rate 2000 Hz from PSC=41, ARR=999 at 84 MHz (error +100.000%) [expected 1000 Hz ±0.5 |
-| arr_off_by_one | bug | pass | pass |  |
+| arr_off_by_one | bug | pass | pass | WARN TIM2.PSC/ARR: rate is -0.100% off although 1000 Hz divides exactly; looks like an off-by-one (the counter |
 | no_tim2_clock | bug | pass | FAIL | FAIL RCC.APB1ENR.TIM2EN: TIM2 clock enabled in RCC (simulators run the peripheral without it; silicon does not |
 | no_nvic_enable | bug | FAIL | FAIL | FAIL NVIC.ISER0: TIM2 interrupt (IRQ 28) enabled in NVIC [expected bit 28=1, got bit 28=0]
      fix: NVIC_Enab |
