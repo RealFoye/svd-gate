@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `--qemu-log FILE` on `check` and `decode`: replay a QEMU log of the `memory_region_ops_read` /
+  `memory_region_ops_write` trace events (`-d trace:... -D FILE`), with or without the
+  `PID@time:` prefix, from QEMU 2.6 on (region offsets from QEMU 2.5 and older with
+  `--qemu-base MR=ADDRESS`). `trace.parse_qemu_log` is the parser.
 - `--format sarif` (and `-o FILE`) on `check`, `run`, `misra` and `coverage`, for GitHub code
   scanning. Results point at the source line that last wrote the register, the MISRA finding's line,
   or the `spec.yaml` line that asked for the check.

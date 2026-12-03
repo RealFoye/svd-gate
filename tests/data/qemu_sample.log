@@ -1,0 +1,24 @@
+# QEMU 10 "-msg timestamp=on -d trace:memory_region_ops_read,trace:memory_region_ops_write,unimp" log
+# (hand-written): 16-bit register access as the old STM32F4 StdPeriph headers do it, byte stores, a byte
+# store to an NVIC priority register, and a bit-band store that QEMU forwards as a read and a write of TIM2.CR1.
+81234@1764751234.501101:memory_region_ops_read cpu 0 mr 0x5581d3a41e10 addr 0x40023800 value 0x3030083 size 4 name 'stm32.rcc'
+81234@1764751234.501104:memory_region_ops_write cpu 0 mr 0x5581d3a41e10 addr 0x40023830 value 0x100009 size 4 name 'stm32.rcc'
+81234@1764751234.501110:memory_region_ops_write cpu 0 mr 0x5581d3afe0c0 addr 0x40020021 value 0x7 size 1 name 'GPIOA'
+GPIOA: unimplemented device write (size 1, offset 0x021, value 0x07)
+81234@1764751234.501121:memory_region_ops_write cpu 0 mr 0x5581d3a4f6d0 addr 0x40004408 value 0x16d size 2 name 'stm32f2xx-usart'
+81234@1764751234.501125:memory_region_ops_write cpu 0 mr 0x5581d3a4f6d0 addr 0x4000440c value 0x200c size 2 name 'stm32f2xx-usart'
+81234@1764751234.501130:memory_region_ops_read cpu 0 mr 0x5581d3a4f6d0 addr 0x40004400 value 0xc0 size 2 name 'stm32f2xx-usart'
+81234@1764751234.501133:memory_region_ops_write cpu 0 mr 0x5581d3a4f6d0 addr 0x40004404 value 0x41 size 1 name 'stm32f2xx-usart'
+81234@1764751234.501140:memory_region_ops_write cpu 0 mr 0x5581d3a52c30 addr 0x40000028 value 0x53 size 2 name 'stm32f2xx_timer'
+81234@1764751234.501142:memory_region_ops_write cpu 0 mr 0x5581d3a52c30 addr 0x4000002c value 0x3e7 size 4 name 'stm32f2xx_timer'
+81234@1764751234.501150:memory_region_ops_write cpu 0 mr 0x5581d39c8e80 addr 0xe000e41c value 0x10 size 1 name 'nvic_sysregs'
+81234@1764751234.501151:memory_region_ops_write cpu 0 mr 0x5581d39c8e80 addr 0xe000e100 value 0x10000000 size 4 name 'nvic_sysregs'
+81234@1764751234.501160:memory_region_ops_write cpu 0 mr 0x5581d39d1200 addr 0x42000000 value 0x1 size 4 name 'bitband'
+81234@1764751234.501161:memory_region_ops_read cpu 0 mr 0x5581d3a52c30 addr 0x40000000 value 0x0 size 4 name 'stm32f2xx_timer'
+81234@1764751234.501161:memory_region_ops_write cpu 0 mr 0x5581d3a52c30 addr 0x40000000 value 0x1 size 4 name 'stm32f2xx_timer'
+81234@1764751234.501170:memory_region_ops_write cpu 0 mr 0x5581d3afe9f0 addr 0x40020c18 value 0x1000 size 2 name 'GPIOD'
+GPIOD: unimplemented device write (size 2, offset 0x018, value 0x1000)
+81234@1764751234.501171:memory_region_ops_read cpu 0 mr 0x5581d3afe9f0 addr 0x40020c10 value 0x0 size 2 name 'GPIOD'
+GPIOD: unimplemented device read (size 2, offset 0x010)
+81234@1764751234.501180:memory_region_ops_write cpu 0 mr 0x5581d3afe9f0 addr 0x40020c1a value 0x1000 size 2 name 'GPIOD'
+GPIOD: unimplemented device write (size 2, offset 0x01a, value 0x1000)

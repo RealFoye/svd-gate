@@ -247,6 +247,10 @@ def test_cli_needs(project, capsys):
     (["check", "missing.yaml", "--snapshot", "x.json"], "error"),
     (["decode", "--value", "0x1"], "needs a register"),
     (["check", "{spec}", "--snapshot", "{good}", "--trace", "{good}"], "only one"),
+    (["check", "{spec}", "--trace", "{good}", "--qemu-log", "{good}"], "only one"),
+    (["check", "{spec}", "--qemu-log", "{good}"], "no memory_region_ops"),
+    (["check", "{spec}", "--qemu-log", "{good}", "--qemu-base", "0x40004400"], "MR=ADDRESS"),
+    (["check", "{spec}", "--snapshot", "{good}", "--qemu-base", "0x1=0x2"], "goes with --qemu-log"),
     (["run", ".", "--gates", "regsters"], "did you mean"),
 ])
 def test_cli_errors_exit_2(project, capsys, argv, needle):

@@ -9,17 +9,34 @@ from pathlib import Path
 from . import __version__
 from .gate import Gate, _is_file, decode, device_for, gdb_dump_script, load_spec, registers_needed
 from .state import RegisterFile
-from .trace import dump_jsonl, load_jsonl, load_snapshot, parse_renode_log, parse_repl
+from .trace import dump_jsonl, load_jsonl, load_snapshot, parse_qemu_log, parse_renode_log, parse_repl
+
+SOURCES = "--snapshot, --trace, --renode-log or --qemu-log"
 
 
 class UsageError(Exception):
     pass
 
 
+def _qemu_bases(pairs) -> dict[str, int]:
+    out = {}
+    for p in pairs or []:
+        mr, _, addr = p.partition("=")
+        try:
+            if not mr.strip():
+                raise ValueError
+            out[mr.strip()] = int(addr.strip(), 0)
+        except ValueError:
+            raise UsageError(f"--qemu-base takes MR=ADDRESS (e.g. 0x55d0c8a3e2f0=0x40004400), got {p!r}") from None
+    return out
+
+
 def _load_state(args, device) -> RegisterFile:
-    given = [o for o in ("snapshot", "trace", "renode_log") if getattr(args, o)]
+    given = [o for o in ("snapshot", "trace", "renode_log", "qemu_log") if getattr(args, o)]
     if len(given) > 1:
-        raise UsageError("give only one of --snapshot, --trace or --renode-log")
+        raise UsageError(f"give only one of {SOURCES}")
+    if args.qemu_base and not args.qemu_log:
+        raise UsageError("--qemu-base goes with --qemu-log")
     if args.snapshot:
         return RegisterFile.from_snapshot(device, load_snapshot(args.snapshot, device))
     if args.trace:
@@ -29,7 +46,13 @@ def _load_state(args, device) -> RegisterFile:
             raise UsageError("--renode-log needs --repl (the platform .repl, for device base addresses)")
         bases = parse_repl(args.repl, args.renode_root)
         return RegisterFile.from_trace(device, parse_renode_log(Path(args.renode_log).read_text(), bases))
-    raise UsageError("give one of --snapshot, --trace or --renode-log")
+    if args.qemu_log:
+        accesses = parse_qemu_log(Path(args.qemu_log).read_text(errors="replace"), _qemu_bases(args.qemu_base))
+        if not accesses:
+            raise ValueError(f"{args.qemu_log}: no memory_region_ops_read/write lines; run QEMU with "
+                             "-d trace:memory_region_ops_read,trace:memory_region_ops_write -D FILE")
+        return RegisterFile.from_trace(device, accesses)
+    raise UsageError(f"give one of {SOURCES}")
 
 
 def _fmt(args) -> str:
@@ -166,6 +189,9 @@ def main(argv=None) -> int:
         p.add_argument("--renode-log", help="Renode log with LogAllPeripheralsAccess")
         p.add_argument("--repl", help="Renode platform .repl for --renode-log")
         p.add_argument("--renode-root", help="Renode install dir, to resolve 'using' includes")
+        p.add_argument("--qemu-log", help="QEMU log of -d trace:memory_region_ops_read,trace:memory_region_ops_write")
+        p.add_argument("--qemu-base", action="append", metavar="MR=ADDRESS",
+                       help="region base for QEMU 2.5 and older, which log offsets (repeat per region)")
 
     def output_args(p, formats=("text", "json", "sarif")):
         p.add_argument("--format", choices=formats, default="text",
