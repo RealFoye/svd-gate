@@ -71,7 +71,17 @@ svd-gate bench                                # 埋错基准
 
 `check`、`run`、`misra`、`coverage` 默认输出文本；`--format json` 或 `--format sarif`（配 `-o FILE`）输出机器可读的报告。退出码：0 全部通过，1 有门失败，2 参数、spec 或输入文件有误。
 
-寄存器门不依赖 Renode：可以喂 JSON Lines 轨迹（`{"op":"W","address":"0x40004408","value":"0x16d"}`）、Renode 的 `LogAllPeripheralsAccess` 日志加平台 `.repl`，或者调试器读出来的寄存器快照（`{"USART2.BRR": "0x16d", ...}`）。
+寄存器门不依赖 Renode：可以喂 JSON Lines 轨迹（`{"op":"W","address":"0x40004408","value":"0x16d"}`）、Renode 的 `LogAllPeripheralsAccess` 日志加平台 `.repl`、QEMU 日志，或者调试器读出来的寄存器快照（`{"USART2.BRR": "0x16d", ...}`）。
+
+QEMU 下让它把 MMIO 访问记进日志，再核对日志：
+
+```sh
+qemu-system-arm -M netduinoplus2 -nographic -kernel build/firmware.elf \
+  -d trace:memory_region_ops_read,trace:memory_region_ops_write -D qemu.log
+svd-gate check spec.yaml --qemu-log qemu.log
+```
+
+QEMU 日志里没有 PC，所以 `--elf` 定位不到源码行；QEMU 2.5 及更早版本记的是区域内偏移，要为每个内存区域给 `--qemu-base MR=ADDRESS`。QEMU 的 STM32F4 RCC 模型（QEMU 10）只实现了复位和时钟使能寄存器，等 HSERDY 或 PLLRDY 的固件（比如示例工程）会卡在那里。
 
 ### 在实物板上
 

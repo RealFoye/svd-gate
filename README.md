@@ -106,8 +106,21 @@ or `--format sarif` (with `-o FILE`) give machine-readable reports. Exit codes:
 
 The register gate also works without Renode: give it a JSON-lines trace
 (`{"op":"W","address":"0x40004408","value":"0x16d"}`), a Renode
-`LogAllPeripheralsAccess` log plus the platform `.repl`, or a register
+`LogAllPeripheralsAccess` log plus the platform `.repl`, a QEMU log, or a register
 snapshot read from a debugger (`{"USART2.BRR": "0x16d", ...}`).
+
+For QEMU, have it log the MMIO accesses and check the log:
+
+```sh
+qemu-system-arm -M netduinoplus2 -nographic -kernel build/firmware.elf \
+  -d trace:memory_region_ops_read,trace:memory_region_ops_write -D qemu.log
+svd-gate check spec.yaml --qemu-log qemu.log
+```
+
+QEMU logs no PC, so `--elf` adds no source lines, and QEMU 2.5 or older logs
+region offsets and needs `--qemu-base MR=ADDRESS` for each region. QEMU's
+STM32F4 RCC model (QEMU 10) implements only the reset and enable registers, so
+firmware that waits for HSERDY or PLLRDY, like the example, stalls there.
 
 ### On a real board
 

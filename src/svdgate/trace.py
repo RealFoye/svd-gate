@@ -4,6 +4,8 @@ A trace is a list of :class:`Access` records. Sources:
 
 * Renode peripheral access logs (``sysbus LogAllPeripheralsAccess true``),
   resolved to absolute addresses with the platform's ``.repl`` file;
+* QEMU logs of the ``memory_region_ops_read``/``memory_region_ops_write`` trace
+  events (``-d trace:memory_region_ops_read,trace:memory_region_ops_write -D FILE``);
 * JSON Lines (``{"op": "W", "addr": "0x40004408", "value": "0x8B", "size": 4}``),
   for QEMU plugins, instrumented host builds or anything else;
 * register snapshots (``{"0x40004408": "0x8B", ...}`` or
@@ -118,6 +120,55 @@ def parse_renode_log(text: str, device_bases: dict[str, int]) -> list[Access]:
                           size=_SIZE.get(m.group("size"), 4),
                           pc=int(m.group("pc"), 16),
                           source=f"{dev}:{m.group('reg') or ''}"))
+    return out
+
+
+# QEMU "log" trace backend lines for the MMIO dispatch events (system/trace-events):
+#   memory_region_ops_write cpu 0 mr 0x55d0c8a3e2f0 addr 0x40004408 value 0x16d size 4 name 'stm32f2xx-usart'
+# QEMU <= 5.2, and 6.0+ with "-msg timestamp=on", prefix each line with "PID@SEC.USEC:". "name"
+# exists since 6.1. QEMU 2.6-2.9 print addr/value with %#, so zero is "0" rather than "0x0".
+# QEMU <= 2.5 has no "cpu" field and logs addr as the offset inside the memory region.
+_QEMU_RE = re.compile(
+    r"\bmemory_region_ops_(?P<op>read|write) (?:cpu (?P<cpu>-?\d+) )?mr (?P<mr>\S+) "
+    r"addr (?P<addr>(?:0x)?[0-9A-Fa-f]+) value (?P<val>(?:0x)?[0-9A-Fa-f]+) size (?P<size>\d+)"
+    r"(?: name '(?P<name>.*)')?")
+
+
+def parse_qemu_log(text: str, region_bases: dict[str, int] | None = None) -> list[Access]:
+    """Parse QEMU ``memory_region_ops_read``/``_write`` trace lines into accesses.
+
+    QEMU 2.6 and later log the address the access hit, so no other input is needed. QEMU
+    2.5 and earlier log the offset inside the memory region instead; for those logs give
+    ``region_bases``, the base address of each region keyed by its ``mr`` pointer as the log
+    prints it. Other lines (``-d unimp``, ``guest_errors``, other trace events) are skipped,
+    and so are accesses to the Cortex-M bit-band alias region, which QEMU forwards as a read
+    and a write of the target register that the log also holds. QEMU does not log the PC.
+    """
+    bases = {k.lower(): v for k, v in (region_bases or {}).items()}
+    out: list[Access] = []
+    missing: dict[str, list[int]] = {}
+    for line in text.splitlines():
+        m = _QEMU_RE.search(line)
+        if not m:
+            continue
+        name = m.group("name")
+        if name == "bitband":
+            continue
+        mr = m.group("mr")
+        addr = int(m.group("addr"), 16)
+        if m.group("cpu") is None:  # QEMU <= 2.5: offset inside the region
+            base = bases.get(mr.lower())
+            if base is None:
+                missing.setdefault(mr, []).append(addr)
+                continue
+            addr += base
+        out.append(Access(op="R" if m.group("op") == "read" else "W", address=addr,
+                          value=int(m.group("val"), 16), size=int(m.group("size")),
+                          source=name if name is not None else f"mr {mr}"))
+    if missing:
+        seen = ", ".join(f"{mr} (offsets {min(o):#x}-{max(o):#x})" for mr, o in missing.items())
+        raise ValueError("this QEMU log (QEMU 2.5 or older) has offsets inside each memory region, not "
+                         f"addresses; give each region's base (--qemu-base MR=ADDRESS): {seen}")
     return out
 
 
