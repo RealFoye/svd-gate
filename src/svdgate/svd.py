@@ -8,7 +8,10 @@ and ``modifiedWriteValues``. Vendor files are messy, so it also:
 * accepts ``bitOffset/bitWidth``, ``lsb/msb`` and ``bitRange`` field forms,
 * adds *merged* aliases for fields that vendors split into single bits
   (``PLLN0`` .. ``PLLN8`` -> ``PLLN``), so rules can use the reference-manual
-  name whatever the SVD does.
+  name whatever the SVD does,
+* resolves ``derivedFrom`` on peripherals, clusters, registers and
+  enumerated values the way the CMSIS-SVD spec describes it: copy the source,
+  then let the derived element's own children override or extend it.
 """
 from __future__ import annotations
 
@@ -197,17 +200,30 @@ class Device:
         raise ValueError(f"expected PERIPH.REG or PERIPH.REG.FIELD, got {path!r}")
 
     def register_at(self, address: int) -> Register | None:
+        """The register whose bytes include ``address`` (exact start, or inside a wider register)."""
         r = self._by_addr.get(address)
         if r is not None:
             return r
-        aligned = address & ~3
-        return self._by_addr.get(aligned)
+        for back in range(1, 8):
+            r = self._by_addr.get(address - back)
+            if r is not None:
+                return r if back < max(1, r.size // 8) else None
+        return None
 
     def interrupt(self, name: str) -> int | None:
+        want = name.upper()
         for p in self.peripherals.values():
-            if name.upper() in {k.upper(): v for k, v in p.interrupts.items()}:
-                return {k.upper(): v for k, v in p.interrupts.items()}[name.upper()]
+            for k, v in p.interrupts.items():
+                if k.upper() == want:
+                    return v
         return None
+
+    def all_interrupts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for p in self.peripherals.values():
+            for k, v in p.interrupts.items():
+                out.setdefault(k, v)
+        return out
 
     def interrupts_of(self, periph: str) -> dict[str, int]:
         return dict(self.peripheral(periph).interrupts)
@@ -231,8 +247,9 @@ def _field_range(fe: ET.Element) -> tuple[int, int]:
     if off is not None:
         return off, parse_int(_text(fe, "bitWidth"), 1)
     lsb = parse_int(_text(fe, "lsb"))
-    if lsb is not None:
-        return lsb, parse_int(_text(fe, "msb")) - lsb + 1
+    msb = parse_int(_text(fe, "msb"))
+    if lsb is not None and msb is not None:
+        return lsb, msb - lsb + 1
     br = _text(fe, "bitRange")
     if br:
         m = re.match(r"\[(\d+):(\d+)\]", br)
@@ -268,23 +285,66 @@ def _expand_dim(el: ET.Element) -> list[tuple[str, int]]:
     return out
 
 
-def _parse_fields(re_el: ET.Element, reg_access: str | None) -> list[Field]:
-    out: list[Field] = []
-    fs = re_el.find("fields")
-    if fs is None:
-        return out
-    for fe in fs.findall("field"):
-        lsb, width = _field_range(fe)
-        enums: dict[int, str] = {}
-        for ev in fe.findall("enumeratedValues/enumeratedValue"):
+def _merge_derived(src: ET.Element, derived: ET.Element) -> ET.Element:
+    """CMSIS-SVD ``derivedFrom``: a copy of ``src`` with ``derived``'s own children replacing
+    (or adding to) the inherited ones."""
+    out = copy.deepcopy(src)
+    out.attrib.pop("derivedFrom", None)
+    for k, v in derived.attrib.items():
+        if k != "derivedFrom":
+            out.set(k, v)
+    for child in derived:
+        old = out.find(child.tag)
+        if old is not None:
+            out.remove(old)
+        out.append(copy.deepcopy(child))
+    return out
+
+
+def _resolve_in(siblings: list[ET.Element], el: ET.Element, lookup=None, _stack=()) -> ET.Element:
+    """Resolve ``el``'s ``derivedFrom`` against same-level ``siblings`` (by name), else ``lookup``
+    (a callable for qualified ``PERIPH.REG`` paths). Unresolvable references are left as-is."""
+    ref = el.get("derivedFrom")
+    if not ref or ref in _stack:
+        return el
+    name = ref.split(".")[-1]
+    src = next((s for s in siblings if s is not el and _text(s, "name") == name), None)
+    if src is None and lookup is not None:
+        src = lookup(ref)
+    if src is None:
+        return el
+    src = _resolve_in(siblings, src, lookup, _stack + (ref,))
+    return _merge_derived(src, el)
+
+
+def _parse_enums(fe: ET.Element, enum_index: dict[str, ET.Element]) -> dict[int, str]:
+    enums: dict[int, str] = {}
+    for evs in fe.findall("enumeratedValues"):
+        ref = evs.get("derivedFrom")
+        if ref and not evs.findall("enumeratedValue"):
+            evs = enum_index.get(ref.split(".")[-1], evs)
+        for ev in evs.findall("enumeratedValue"):
             v = _text(ev, "value")
             n = _text(ev, "name")
             if v is None or n is None or "x" in v.lower().replace("0x", ""):
                 continue
             try:
-                enums[parse_int(v)] = n
+                enums.setdefault(parse_int(v), n)
             except ValueError:
                 continue
+    return enums
+
+
+def _parse_fields(re_el: ET.Element, reg_access: str | None, enum_index: dict | None = None) -> list[Field]:
+    out: list[Field] = []
+    fs = re_el.find("fields")
+    if fs is None:
+        return out
+    siblings = fs.findall("field")
+    for fe in siblings:
+        fe = _resolve_in(siblings, fe)
+        lsb, width = _field_range(fe)
+        enums = _parse_enums(fe, enum_index or {})
         for n, extra in _expand_dim(fe):
             out.append(Field(name=n, lsb=lsb + extra, width=width,
                              access=_text(fe, "access") or reg_access,
@@ -317,24 +377,26 @@ def _add_merged_aliases(fields: list[Field]) -> list[Field]:
     return fields + extra
 
 
-def _parse_registers(container: ET.Element, base_offset: int, defaults: dict, periph: str) -> list[Register]:
+def _parse_registers(container: ET.Element, base_offset: int, defaults: dict, periph: str,
+                     lookup=None, enum_index: dict | None = None) -> list[Register]:
     regs: list[Register] = []
-    for child in list(container):
-        tag = child.tag
-        if tag == "cluster":
+    siblings = [c for c in container if c.tag in ("cluster", "register")]
+    for child in siblings:
+        child = _resolve_in(siblings, child, lookup)
+        if child.tag == "cluster":
             c_off = parse_int(_text(child, "addressOffset"), 0)
             for cname, extra in _expand_dim(child):
-                sub = _parse_registers(child, base_offset + c_off + extra, defaults, periph)
+                sub = _parse_registers(child, base_offset + c_off + extra, defaults, periph, lookup, enum_index)
                 for r in sub:
                     r.name = f"{cname}_{r.name}" if cname else r.name
                 regs.extend(sub)
-        elif tag == "register":
+        else:
             off = parse_int(_text(child, "addressOffset"), 0)
             size = parse_int(_text(child, "size"), defaults["size"])
             reset = parse_int(_text(child, "resetValue"), defaults["reset"])
             rmask = parse_int(_text(child, "resetMask"), defaults["mask"])
             access = _text(child, "access") or defaults["access"]
-            fields = _add_merged_aliases(_parse_fields(child, access))
+            fields = _add_merged_aliases(_parse_fields(child, access, enum_index))
             for name, extra in _expand_dim(child):
                 regs.append(Register(name=name, offset=base_offset + off + extra, size=size,
                                      reset_value=reset & rmask, reset_mask=rmask, access=access,
@@ -358,6 +420,23 @@ def load_svd(path: str | Path) -> Device:
     raw = {}
     for pe in root.findall("peripherals/peripheral"):
         raw[_text(pe, "name")] = pe
+    enum_index = {}
+    for evs in root.iter("enumeratedValues"):
+        n = _text(evs, "name")
+        if n and evs.findall("enumeratedValue"):
+            enum_index.setdefault(n, evs)
+
+    def lookup(ref: str) -> ET.Element | None:
+        """Qualified ``derivedFrom`` targets: ``PERIPH.REG`` or ``PERIPH.CLUSTER.REG``."""
+        parts = ref.split(".")
+        if len(parts) < 2 or parts[0] not in raw:
+            return None
+        el = raw[parts[0]].find("registers")
+        for part in parts[1:]:
+            if el is None:
+                return None
+            el = next((c for c in el if c.tag in ("cluster", "register") and _text(c, "name") == part), None)
+        return el
 
     built: dict[str, Peripheral] = {}
 
@@ -366,25 +445,36 @@ def load_svd(path: str | Path) -> Device:
             return built[name]
         pe = raw[name]
         derived = pe.get("derivedFrom")
+        if derived and (derived not in raw or derived in stack or derived == name):
+            derived_ok = False
+        else:
+            derived_ok = bool(derived)
         base = parse_int(_text(pe, "baseAddress"), 0)
+        src = raw[derived] if derived_ok else None
         defaults = dict(dev_defaults)
-        defaults["size"] = parse_int(_text(pe, "size"), defaults["size"])
-        defaults["reset"] = parse_int(_text(pe, "resetValue"), defaults["reset"])
-        defaults["mask"] = parse_int(_text(pe, "resetMask"), defaults["mask"])
-        defaults["access"] = _text(pe, "access") or defaults["access"]
-        regs_el = pe.find("registers")
-        if regs_el is not None and len(regs_el):
-            regs = _parse_registers(regs_el, 0, defaults, name)
-        elif derived and derived in raw and derived not in stack:
+        for key, tag in (("size", "size"), ("reset", "resetValue"), ("mask", "resetMask")):
+            v = parse_int(_text(pe, tag))
+            if v is None and src is not None:
+                v = parse_int(_text(src, tag))
+            if v is not None:
+                defaults[key] = v
+        defaults["access"] = _text(pe, "access") or (_text(src, "access") if src is not None else None) \
+            or defaults["access"]
+        # derivedFrom: start from the parent's registers, then add/override with our own (by name)
+        regs: list[Register] = []
+        if derived_ok:
             parent = build(derived, stack + (name,))
             regs = copy.deepcopy(parent.registers)
             for r in regs:
                 r.peripheral = name
-        else:
-            regs = []
+        regs_el = pe.find("registers")
+        if regs_el is not None and len(regs_el):
+            own = _parse_registers(regs_el, 0, defaults, name, lookup, enum_index)
+            names = {r.name.upper() for r in own}
+            regs = [r for r in regs if r.name.upper() not in names] + own
         group = _text(pe, "groupName")
-        if not group and derived and derived in raw:
-            group = _text(raw[derived], "groupName")
+        if not group and src is not None:
+            group = _text(src, "groupName")
         irqs = {}
         for ie in pe.findall("interrupt"):
             n, v = _text(ie, "name"), parse_int(_text(ie, "value"))

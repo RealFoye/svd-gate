@@ -38,8 +38,9 @@ def apply_edits(root: Path, edits: list[dict]) -> None:
 def judge(project: Path, renode: str | None) -> dict:
     spec = load_spec(project / "spec.yaml")
     v = run_pipeline(project, spec, ("behavior",), renode)
-    if not v.build.ok:
-        return {"build": False, "behavior": False, "svdgate": False, "detail": v.build.output[-400:]}
+    if v.build is None or not v.build.ok:
+        return {"build": False, "behavior": False, "svdgate": False,
+                "detail": v.build.output[-400:] if v.build else ""}
     beh = behavior_check(spec, v.sim)
     gate = Gate(spec)
     reg = gate.check(RegisterFile.from_trace(gate.device, v.sim.trace)) if v.sim.ok else None

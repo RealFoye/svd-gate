@@ -37,7 +37,8 @@ RCC = ("RCC", 0x40023800, "RCC", [("RCC", 5)], [
                                 f("PPRE2", 13, 3), f("RTCPRE", 16, 5), f("MCO1", 21, 2), f("I2SSRC", 23),
                                 f("MCO1PRE", 24, 3), f("MCO2PRE", 27, 3), f("MCO2", 30, 2)]),
     ("AHB1RSTR", 0x10, 0, bits("", [(f"GPIO{c}RST", i) for i, c in enumerate("ABCDEFGHI")] +
-                                [("CRCRST", 12), ("DMA1RST", 21), ("DMA2RST", 22), ("ETHMACRST", 25), ("OTGHSRST", 29)])),
+                                [("CRCRST", 12), ("DMA1RST", 21), ("DMA2RST", 22), ("ETHMACRST", 25),
+                                 ("OTGHSRST", 29)])),
     ("APB1RSTR", 0x20, 0, bits("", [("TIM2RST", 0), ("TIM3RST", 1), ("TIM4RST", 2), ("TIM5RST", 3), ("TIM6RST", 4),
                                 ("TIM7RST", 5), ("TIM12RST", 6), ("TIM13RST", 7), ("TIM14RST", 8), ("WWDGRST", 11),
                                 ("SPI2RST", 14), ("SPI3RST", 15), ("USART2RST", 17), ("USART3RST", 18),

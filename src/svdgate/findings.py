@@ -18,13 +18,19 @@ class Finding:
     fix: str | None = None
     pc: int | None = None  # last instruction that wrote the register, if known
     where: str | None = None  # pc mapped to function (file:line) when an ELF is available
+    file: str | None = None   # source file (relative to the project when possible), for SARIF/annotations
+    line_no: int | None = None
 
     def line(self) -> str:
         tag = {"fail": "FAIL", "warn": "WARN", "pass": "ok  "}[self.status]
         s = f"{tag} {self.target}: {self.message}"
         if self.status != PASS:
-            if self.expected is not None or self.actual is not None:
+            if self.expected is not None and self.actual is not None:
                 s += f" [expected {self.expected}, got {self.actual}]"
+            elif self.expected is not None:
+                s += f" [expected {self.expected}]"
+            elif self.actual is not None:
+                s += f"\n     output: {self.actual}"
             if self.fix:
                 s += f"\n     fix: {self.fix}"
             if self.where:
@@ -79,13 +85,28 @@ class Report:
             lines.append("  " + f.line().replace("\n", "\n  "))
         return "\n".join(lines)
 
-    def annotate(self, elf) -> None:
-        """Map write PCs to source locations with addr2line."""
-        from .build import addr2line
-        locs = addr2line(elf, [f.pc for f in self.findings if f.pc is not None])
+    def annotate(self, elf, root=None) -> None:
+        """Map write PCs to source locations with addr2line; paths relative to ``root`` when inside it."""
+        from pathlib import Path
+
+        from .build import addr2line_locs
+        locs = addr2line_locs(elf, [f.pc for f in self.findings if f.pc is not None])
+        base = Path(root).resolve() if root else None
         for f in self.findings:
-            if f.pc is not None and f.pc in locs:
-                f.where = locs[f.pc]
+            if f.pc is None or f.pc not in locs:
+                continue
+            fn, path, ln = locs[f.pc]
+            if not path:
+                f.where = fn
+                continue
+            rel = Path(path)
+            if base is not None:
+                try:
+                    rel = Path(path).resolve().relative_to(base)
+                except ValueError:
+                    rel = Path(Path(path).name)
+            f.file, f.line_no = rel.as_posix(), ln
+            f.where = f"{fn} ({rel.as_posix()}:{ln})"
 
     def to_json(self) -> dict:
         return {"gate": self.gate, "passed": self.passed, "summary": self.summary(), "info": self.info,

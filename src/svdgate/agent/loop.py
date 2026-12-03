@@ -197,6 +197,10 @@ def run_agent(project: str | Path, oracle: str = "full", model: str = DEFAULT_MO
                     {"type": "tool_result", "tool_use_id": b.id, "is_error": True,
                      "content": "output was cut off at max_tokens; send smaller files"} for b in uses]})
                 continue
+            if resp.stop_reason == "max_tokens":
+                # cut off mid-reply: that is not the agent saying it is done
+                messages.append({"role": "user", "content": "Your reply was cut off at max_tokens. Continue."})
+                continue
             if not uses:
                 stop, claimed = "end_turn", True
                 break
@@ -205,17 +209,17 @@ def run_agent(project: str | Path, oracle: str = "full", model: str = DEFAULT_MO
                 try:
                     out = ws.call(b.name, _validate(b.name, b.input))
                     results.append({"type": "tool_result", "tool_use_id": b.id, "content": out})
-                except (ToolInputError, OSError, KeyError) as e:
+                except Exception as e:  # noqa: BLE001 - any tool failure goes back to the model, not up the stack
                     results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": True,
-                                    "content": f"error: {e}"})
+                                    "content": f"error: {type(e).__name__}: {e}"})
             messages.append({"role": "user", "content": results})
     finally:
         if logf:
             logf.close()
     final = run_pipeline(work, load_spec(work / "spec.yaml"), ALL_GATES, renode)
     graded = {g: final.reports[g].passed for g in final.reports}
-    graded["build"] = final.build.ok
-    seen = run_pipeline(work, load_spec(work / "spec.yaml"), ws.oracle, renode).passed(ws.oracle)
+    graded["build"] = final.build is not None and final.build.ok
+    seen = final.passed(ws.oracle)  # the oracle's gates are a subset of the grader's: same run
     return AgentResult(oracle, turns, ws.gate_runs, claimed, seen, graded, stop, round(time.time() - t0, 1),
                        str(work))
 

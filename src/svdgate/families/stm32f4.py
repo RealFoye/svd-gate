@@ -1,8 +1,10 @@
 """STM32F4 knowledge: clock tree, flash wait states, bus mapping.
 
-Values come from RM0090 (STM32F405/407/415/417/427/429/437/439) and the
-F405/407 datasheet. The clock model reads the *final* RCC/FLASH register state,
-so it reports what the firmware actually configured, not what a comment says.
+Values come from the reference manuals (RM0090 for F405/407/415/417/42x/43x,
+RM0368 for F401, RM0383 for F411, RM0390 for F446) and the datasheets. The
+clock model reads the *final* RCC/FLASH register state, so it reports what the
+firmware actually configured, not what a comment says. Bus and flash limits
+are picked from the spec's ``device:`` (F405/407 when it is not recognised).
 """
 from __future__ import annotations
 
@@ -30,6 +32,29 @@ LIMITS = {
 }
 # Flash wait states vs HCLK at 2.7-3.6 V (RM0090 table 10)
 FLASH_WS_3V3 = [30_000_000, 60_000_000, 90_000_000, 120_000_000, 150_000_000, 168_000_000]
+
+# Per-line overrides of LIMITS and the 2.7-3.6 V wait-state table: (part-number prefixes, label, limits, table)
+_LINES = [
+    (("STM32F401",), "STM32F401",
+     {"sysclk_max": 84_000_000, "pclk1_max": 42_000_000, "pclk2_max": 84_000_000, "vco_out_min": 192_000_000},
+     [30_000_000, 60_000_000, 84_000_000]),
+    (("STM32F410", "STM32F411", "STM32F412", "STM32F413", "STM32F423"), "STM32F410/411/412/413",
+     {"sysclk_max": 100_000_000, "pclk1_max": 50_000_000, "pclk2_max": 100_000_000},
+     [30_000_000, 64_000_000, 90_000_000, 100_000_000]),
+    (("STM32F427", "STM32F429", "STM32F437", "STM32F439", "STM32F446", "STM32F469", "STM32F479"),
+     "STM32F42x/43x/446/469/479",
+     {"sysclk_max": 180_000_000, "pclk1_max": 45_000_000, "pclk2_max": 90_000_000},
+     [30_000_000, 60_000_000, 90_000_000, 120_000_000, 150_000_000, 180_000_000]),
+]
+
+
+def limits_for(device: str | None) -> tuple[str, dict, list[int]]:
+    """(label, limits, flash wait-state table) for a part number such as ``STM32F411CE``."""
+    d = (device or "").upper().replace("-", "")
+    for prefixes, label, over, table in _LINES:
+        if d.startswith(prefixes):
+            return label, {**LIMITS, **over}, table
+    return "STM32F405/407/415/417", dict(LIMITS), list(FLASH_WS_3V3)
 
 
 def required_wait_states(hclk: float, table=FLASH_WS_3V3) -> int:
@@ -82,9 +107,14 @@ def mhz(hz: float) -> str:
     return f"{hz / 1e6:.6g} MHz"
 
 
-def clock_tree(rf: RegisterFile, hse_hz: float | None = None, findings: list[Finding] | None = None) -> ClockTree:
-    """Derive the clock tree from RCC state; append consistency findings."""
+def clock_tree(rf: RegisterFile, hse_hz: float | None = None, findings: list[Finding] | None = None,
+               device: str | None = None) -> ClockTree:
+    """Derive the clock tree from RCC state; append consistency findings.
+
+    ``device`` (e.g. ``"STM32F411CE"``) selects the bus/flash limits; default F405/407.
+    """
     fs = findings if findings is not None else []
+    _label, L, ws_table = limits_for(device)
     cr = rf.value("RCC.CR")
     cfgr = rf.value("RCC.CFGR")
     pllcfgr = rf.value("RCC.PLLCFGR")
@@ -151,19 +181,18 @@ def clock_tree(rf: RegisterFile, hse_hz: float | None = None, findings: list[Fin
         fs.append(Finding(FAIL, "clock.source", "RCC.CFGR.SW", "SW=0b11 is not allowed", "0..2", "3"))
 
     if pll and (sw == 2 or pllon):
-        L = LIMITS
         checks = [
             (2 <= pllm <= 63, "PLLM", f"{pllm}", "2..63"),
             (50 <= plln <= 432, "PLLN", f"{plln}", "50..432"),
             (L["vco_in_min"] <= pll["vco_in"] <= L["vco_in_max"], "PLLM",
              f"VCO input {mhz(pll['vco_in'])}", "1-2 MHz (2 MHz recommended)"),
             (L["vco_out_min"] <= pll["vco"] <= L["vco_out_max"], "PLLN",
-             f"VCO {mhz(pll['vco'])}", "100-432 MHz"),
+             f"VCO {mhz(pll['vco'])}", f"{L['vco_out_min'] / 1e6:g}-{L['vco_out_max'] / 1e6:g} MHz"),
         ]
         for ok, fld, act, exp in checks:
             fs.append(Finding(PASS if ok else FAIL, "clock.pll", f"RCC.PLLCFGR.{fld}",
                               f"PLL {fld} {'within' if ok else 'outside'} limits", exp, act))
-        if pll.get("q_out") and pll["q_out"] > LIMITS["pll48_max"] * 1.0001:
+        if pll.get("q_out") and pll["q_out"] > L["pll48_max"] * 1.0001:
             fs.append(Finding(WARN, "clock.pll", "RCC.PLLCFGR.PLLQ",
                               f"PLL48CK {mhz(pll['q_out'])} exceeds 48 MHz (USB/SDIO/RNG need <= 48 MHz)",
                               "<= 48 MHz", mhz(pll["q_out"])))
@@ -175,9 +204,9 @@ def clock_tree(rf: RegisterFile, hse_hz: float | None = None, findings: list[Fin
     tree = ClockTree(source=source, sysclk=sysclk, hclk=hclk, pclk1=hclk / a1, pclk2=hclk / a2,
                      apb1_div=a1, apb2_div=a2, pll=pll)
 
-    for name, val, lim, fld in (("SYSCLK", sysclk, LIMITS["sysclk_max"], "RCC.CFGR.SW"),
-                                ("PCLK1", tree.pclk1, LIMITS["pclk1_max"], "RCC.CFGR.PPRE1"),
-                                ("PCLK2", tree.pclk2, LIMITS["pclk2_max"], "RCC.CFGR.PPRE2")):
+    for name, val, lim, fld in (("SYSCLK", sysclk, L["sysclk_max"], "RCC.CFGR.SW"),
+                                ("PCLK1", tree.pclk1, L["pclk1_max"], "RCC.CFGR.PPRE1"),
+                                ("PCLK2", tree.pclk2, L["pclk2_max"], "RCC.CFGR.PPRE2")):
         ok = val <= lim * 1.0001
         fix = None
         if not ok and name == "PCLK1":
@@ -192,7 +221,7 @@ def clock_tree(rf: RegisterFile, hse_hz: float | None = None, findings: list[Fin
     if dev.has_peripheral("FLASH") and dev.peripheral("FLASH").has_register("ACR"):
         lat = dev.resolve("FLASH.ACR.LATENCY")[1].get(rf.value("FLASH.ACR"))
         tree.flash_latency = lat
-        need = required_wait_states(hclk)
+        need = required_wait_states(hclk, ws_table)
         ok = lat >= need
         fs.append(Finding(PASS if ok else FAIL, "clock.flash_latency", "FLASH.ACR.LATENCY",
                           f"flash latency {lat} WS for HCLK {mhz(hclk)}" +

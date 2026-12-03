@@ -56,6 +56,8 @@ tools/install_renode.sh            # 从 GitHub releases 装 Renode 1.15.3 便�
 export RENODE=~/renode/renode
 ```
 
+需要 Python 3.10 及以上。必需的依赖只有 `pyyaml`：`check`、`decode`、`needs` 不需要交叉编译链、Renode 或 cppcheck。覆盖率门用主机编译器，GCC（gcov JSON 输出）和 macOS 上的 clang / Xcode 自带 `gcov`（llvm-cov 文本输出）都支持。
+
 ## 用法
 
 ```sh
@@ -63,10 +65,38 @@ svd-gate run examples/f4-uart-timer           # 编译、仿真、四道门全�
 svd-gate run examples/f4-uart-timer --gates behavior,registers -v
 svd-gate decode RCC.CFGR --value 0x940A       # 逐字段解码
 svd-gate check spec.yaml --trace trace.jsonl  # 核对录好的写入轨迹或寄存器快照
+svd-gate needs spec.yaml --gdb -o dump.gdb    # 列出实物板上要读的寄存器（见下文）
 svd-gate bench                                # 埋错基准
 ```
 
+`check`、`run`、`misra`、`coverage` 默认输出文本；`--format json` 或 `--format sarif`（配 `-o FILE`）输出机器可读的报告。退出码：0 全部通过，1 有门失败，2 参数、spec 或输入文件有误。
+
 寄存器门不依赖 Renode：可以喂 JSON Lines 轨迹（`{"op":"W","address":"0x40004408","value":"0x16d"}`）、Renode 的 `LogAllPeripheralsAccess` 日志加平台 `.repl`，或者调试器读出来的寄存器快照（`{"USART2.BRR": "0x16d", ...}`）。
+
+### 在实物板上
+
+快照只需要 spec 里的检查会读到的那些寄存器。`svd-gate needs` 把它们列出来，加 `--gdb` 会生成一个 GDB 脚本，直接打印成快照格式：
+
+```sh
+svd-gate needs spec.yaml --gdb -o dump.gdb
+arm-none-eabi-gdb -batch -ex "target extended-remote :3333" -x dump.gdb > snapshot.json
+svd-gate check spec.yaml --snapshot snapshot.json
+```
+
+任何 GDB server 都行（OpenOCD、pyOCD、J-Link、probe-rs、Black Magic Probe）。快照只有值、没有写入顺序，所以对快照不做 PSC 重载顺序检查。
+
+### 在 CI 里（GitHub code scanning）
+
+`--format sarif` 输出 SARIF 2.1.0。给了 ELF（`--elf`）时，每条失败指向最后写这个寄存器的源码行；MISRA 结果指向源码行；其余指向 `spec.yaml` 里提出这项检查的那一行。
+
+```yaml
+permissions: {contents: read, security-events: write}
+steps:
+  - run: svd-gate check spec.yaml --trace trace.jsonl --elf build/firmware.elf --format sarif -o svd-gate.sarif
+  - uses: github/codeql-action/upload-sarif@v4
+    if: always()
+    with: {sarif_file: svd-gate.sarif, category: svd-gate}
+```
 
 ### 作为 MCP server
 
@@ -74,7 +104,7 @@ svd-gate bench                                # 埋错基准
 claude mcp add svd-gate -- svd-gate mcp --root .
 ```
 
-工具：`run_gates`、`build_firmware`、`simulate`、`check_registers`、`decode_register`、`list_registers`。项目必须在 `--root` 目录下。
+工具：`run_gates`、`build_firmware`、`simulate`、`check_registers`、`decode_register`、`list_registers`，以及面向实物板的 `registers_needed` 和 `check_snapshot`：同时接了调试探针 MCP server 的 Agent 读出列出的寄存器，再传进来核对。只读工具带 MCP 的 `readOnlyHint` 标注，客户端能把它们和会编译、运行代码的工具区分开。项目必须在 `--root` 目录下；出错时（门的名字拼错、寄存器不存在）以工具错误返回，Agent 能读到原因。
 
 ### Agent 对比
 
@@ -87,11 +117,13 @@ svd-gate agent examples/f4-uart-timer-task --oracle full       # 还看 svd-gate
 
 ## spec.yaml
 
-见英文 README 的示例。STM32F4 规则检查：
+见英文 README 的示例。spec 在加载时就做校验：未知或拼错的键（`buad: 115200`）、不在可选范围内的值、错误的引脚名都会报错，并给出"did you mean"提示，拼写错误不会悄悄让某项检查失效。
 
-* **时钟树**：时钟源就绪、PLL 输入 1–2 MHz、VCO 100–432 MHz、PLL48 = 48 MHz（警告）、SYSCLK ≤ 168、PCLK1 ≤ 42、PCLK2 ≤ 84 MHz、3.3 V 下 HCLK 对应的 Flash 等待周期；
+STM32F4 规则检查：
+
+* **时钟树**：时钟源就绪、PLL 输入 1–2 MHz、VCO 范围、PLL48 = 48 MHz（警告）；SYSCLK/PCLK1/PCLK2 上限和 3.3 V 下 HCLK 对应的 Flash 等待周期按型号（`device:`）区分：F401（84 MHz）、F410/411/412/413（100 MHz）、F405/407/415/417（168 MHz）、F427/429/437/439/446/469/479（180 MHz）；
 * **USART**：RCC 时钟和复位、UE/TE/RE、字长和校验、停止位、按总线时钟和 OVER8 由 BRR 算出的波特率、中断和 NVIC、TX/RX 引脚模式和复用号；
-* **定时器**：时钟、CEN、由 PSC/ARR 和"APB 分频不为 1 时定时器时钟 ×2"算出的更新频率、EGR.UG 重载 PSC、存在整除解时的差一警告、UIE 和 NVIC；
+* **定时器**：时钟、CEN、由 PSC/ARR 和"APB 分频不为 1 时定时器时钟 ×2"算出的更新频率（高级定时器计入 RCR，也支持中心对齐模式）、EGR.UG 重载 PSC、存在整除解时的差一警告、UIE 和 NVIC（能找到 `TIM1_UP_TIM10` 这类共用中断向量）；
 * **GPIO**：模式、输出类型、上下拉、速度、复用、输出电平（BSRR 和 ODR 写法都算）；
 * 保留位被写成非复位值（警告；读改写不报）。
 
@@ -99,7 +131,7 @@ svd-gate agent examples/f4-uart-timer-task --oracle full       # 还看 svd-gate
 
 ## 自带的 SVD
 
-`src/svdgate/data/STM32F407-core.svd` 由 `tools/gen_core_svd.py` 按 RM0090 生成，覆盖 RCC、FLASH、GPIOA–I、USART1–6、TIM2–7 和 NVIC 使能寄存器。ST 的完整 SVD 不在仓库里分发，用 `tools/fetch_vendor_svd.sh` 下载后在 spec 里设 `svd:` 即可。加载器处理厂商 SVD 的常见怪处（字段拆成单比特、`derivedFrom`、奇怪的数字格式）。
+`src/svdgate/data/STM32F407-core.svd` 由 `tools/gen_core_svd.py` 按 RM0090 生成，覆盖 RCC、FLASH、GPIOA–I、USART1–6、TIM2–7 和 NVIC 使能寄存器。ST 的完整 SVD 不在仓库里分发，用 `tools/fetch_vendor_svd.sh` 下载后在 spec 里设 `svd:` 即可。加载器处理厂商 SVD 的常见怪处：字段拆成单比特；外设、cluster、寄存器、字段、枚举值各层的 `derivedFrom`；`dim` 数组；8 位和 16 位寄存器；`modifiedWriteValues`（写 1 清零等）；奇怪的数字格式。NVIC 的使能/清除寄存器不管 SVD 有没有描述都能正确处理。
 
 ## 示例里的 MISRA 偏离
 
@@ -107,7 +139,7 @@ svd-gate agent examples/f4-uart-timer-task --oracle full       # 还看 svd-gate
 
 ## 局限
 
-* 目前只有 STM32F4。规则按芯片系列写（`src/svdgate/families/`），SVD 层是通用的。
+* 时钟树只建模了 STM32F4。USART、定时器、GPIO、RCC 规则从 SVD 读寄存器和字段名，认得其他 STM32 系列的命名（L4/G4 的 `APB1ENR1`、G0 的 `APBENR1`/`IOPENR`、H7 的 `APB1LENR`、带 FIFO 的 USART 字段名），但没有时钟模型时需要在 `clocks:` 里给出总线时钟。规则按芯片系列写（`src/svdgate/families/`），SVD 层是通用的。
 * Renode 日志里的写入 PC 是基本块的 PC，源码行提示可能往前偏几行。
 * 基准标签是推导的，没上板验证；基准只有一份固件。
 * 寄存器门查的是最终状态。唯一检查的顺序规则是 PSC 写在 EGR.UG 之前；别的时序错误（比如先升 SYSCLK 再改 Flash 等待周期）查不出来。

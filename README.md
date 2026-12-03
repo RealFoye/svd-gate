@@ -84,6 +84,11 @@ tools/install_renode.sh            # Renode 1.15.3 portable, from GitHub release
 export RENODE=~/renode/renode
 ```
 
+Python 3.10 or newer. Only `pyyaml` is required: `check`, `decode` and `needs`
+work without the toolchain, Renode or cppcheck. The coverage gate uses the host
+compiler and works with GCC (gcov JSON) and with clang / Xcode's `gcov`
+(llvm-cov text output) on macOS.
+
 ## Use
 
 ```sh
@@ -91,13 +96,49 @@ svd-gate run examples/f4-uart-timer           # build, simulate, all four gates
 svd-gate run examples/f4-uart-timer --gates behavior,registers -v
 svd-gate decode RCC.CFGR --value 0x940A       # field-by-field decode
 svd-gate check spec.yaml --trace trace.jsonl  # check a recorded trace or a snapshot
+svd-gate needs spec.yaml --gdb -o dump.gdb    # what to read from a real board (see below)
 svd-gate bench                                # the seeded-bug benchmark
 ```
+
+`check`, `run`, `misra` and `coverage` print text by default; `--format json`
+or `--format sarif` (with `-o FILE`) give machine-readable reports. Exit codes:
+0 all gates pass, 1 a gate failed, 2 bad arguments, spec or input file.
 
 The register gate also works without Renode: give it a JSON-lines trace
 (`{"op":"W","address":"0x40004408","value":"0x16d"}`), a Renode
 `LogAllPeripheralsAccess` log plus the platform `.repl`, or a register
 snapshot read from a debugger (`{"USART2.BRR": "0x16d", ...}`).
+
+### On a real board
+
+A snapshot needs only the registers the spec's checks read. `svd-gate needs`
+lists them, and `--gdb` writes a GDB script that prints them as a snapshot:
+
+```sh
+svd-gate needs spec.yaml --gdb -o dump.gdb
+arm-none-eabi-gdb -batch -ex "target extended-remote :3333" -x dump.gdb > snapshot.json
+svd-gate check spec.yaml --snapshot snapshot.json
+```
+
+Any GDB server works (OpenOCD, pyOCD, J-Link, probe-rs, Black Magic Probe).
+A snapshot has values but no write order, so the PSC-reload ordering check is
+skipped for it.
+
+### In CI (GitHub code scanning)
+
+`--format sarif` writes SARIF 2.1.0. Each failure points at the source line
+that last wrote the register when an ELF is given (`--elf`), at the source line
+for MISRA findings, and otherwise at the line of `spec.yaml` that asked for the
+check.
+
+```yaml
+permissions: {contents: read, security-events: write}
+steps:
+  - run: svd-gate check spec.yaml --trace trace.jsonl --elf build/firmware.elf --format sarif -o svd-gate.sarif
+  - uses: github/codeql-action/upload-sarif@v4
+    if: always()
+    with: {sarif_file: svd-gate.sarif, category: svd-gate}
+```
 
 ### As an MCP server
 
@@ -106,7 +147,13 @@ claude mcp add svd-gate -- svd-gate mcp --root .
 ```
 
 Tools: `run_gates`, `build_firmware`, `simulate`, `check_registers`,
-`decode_register`, `list_registers`. Projects must live under `--root`.
+`decode_register`, `list_registers`, plus `registers_needed` and
+`check_snapshot` for a real board: an agent that also has a debug-probe MCP
+server reads the listed registers and passes them in. Read-only tools carry the
+MCP `readOnlyHint` annotation, so clients can tell them from the tools that
+build and run code. Projects
+must live under `--root`; errors (a typo in a gate name, an unknown register)
+come back as tool errors the agent can read.
 
 ### The agent comparison
 
@@ -143,14 +190,21 @@ misra:    {sources: ["src/*.c"], max_violations: 0, suppress: ["11.4"]}
 coverage: {sources: ["src/util.c"], tests: ["tests/test_util.c"], min_line_pct: 90}
 ```
 
+The spec is validated when it is loaded: an unknown or misspelt key
+(`buad: 115200`), a value outside its choices or a bad pin name is an error
+with a "did you mean" hint, so a typo cannot silently drop a check.
+
 What the STM32F4 rules check:
 
-* **clock tree**: source ready, PLL input 1–2 MHz, VCO 100–432 MHz, PLL48 = 48 MHz (warning),
-  SYSCLK ≤ 168, PCLK1 ≤ 42, PCLK2 ≤ 84 MHz, flash wait states for HCLK at 3.3 V;
+* **clock tree**: source ready, PLL input 1–2 MHz, VCO range, PLL48 = 48 MHz (warning),
+  SYSCLK/PCLK1/PCLK2 maxima and flash wait states for HCLK at 3.3 V, per part number
+  (`device:`): F401 (84 MHz), F410/411/412/413 (100 MHz), F405/407/415/417 (168 MHz),
+  F427/429/437/439/446/469/479 (180 MHz);
 * **USART**: RCC clock and reset, UE/TE/RE, word length vs parity, stop bits, baud from BRR and
   the bus clock for OVER8 = 0/1, interrupts and NVIC, TX/RX pin mode and AF;
-* **timers**: clock, CEN, update rate from PSC/ARR and the ×2 timer clock rule, PSC reload with
-  EGR.UG, an off-by-one warning when an exact divisor exists, UIE and NVIC;
+* **timers**: clock, CEN, update rate from PSC/ARR and the ×2 timer clock rule (with RCR on
+  advanced timers and center-aligned mode), PSC reload with EGR.UG, an off-by-one warning when an
+  exact divisor exists, UIE and NVIC (shared vectors such as `TIM1_UP_TIM10` are found);
 * **GPIO**: mode, output type, pull, speed, AF, output level (BSRR and ODR writes both count);
 * reserved bits written away from their reset value (warning; read-modify-write is not flagged).
 
@@ -163,8 +217,11 @@ Fixes are concrete: `USART2_BRR: write 0x16d`, `TIM2_PSC=83, TIM2_ARR=999`,
 `tools/gen_core_svd.py` and covers RCC, FLASH, GPIOA–I, USART1–6, TIM2–7 and
 the NVIC enable registers. ST's full SVD is not redistributed here; fetch it
 with `tools/fetch_vendor_svd.sh` and set `svd:` in the spec. The loader
-handles vendor quirks (fields split into bits, `derivedFrom`, odd number
-formats).
+handles vendor quirks: fields split into bits, `derivedFrom` on peripherals,
+clusters, registers, fields and enumerated values, `dim` arrays, 8- and 16-bit
+registers, `modifiedWriteValues` (write-1-to-clear and friends) and odd number
+formats. NVIC set/clear-enable registers are handled whether or not the SVD
+describes them.
 
 ## MISRA deviations in the example
 
@@ -176,7 +233,10 @@ violations.
 
 ## Limits
 
-* STM32F4 only so far. Rules are per family (`src/svdgate/families/`); the SVD layer is generic.
+* The clock tree is modelled for STM32F4 only. The USART, timer, GPIO and RCC rules read register
+  and field names from the SVD and know the other STM32 naming schemes (L4/G4 `APB1ENR1`, G0
+  `APBENR1`/`IOPENR`, H7 `APB1LENR`, FIFO USART field names), but without a clock model they need the
+  bus clocks in `clocks:`. Rules are per family (`src/svdgate/families/`); the SVD layer is generic.
 * The write PC in Renode's log is approximate (it is the PC of the basic block),
   so source-line hints can point a few lines early.
 * The benchmark labels are analytic, not board-verified, and the benchmark is one firmware.

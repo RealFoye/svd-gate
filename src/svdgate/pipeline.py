@@ -9,6 +9,7 @@ Gates:
 """
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +21,21 @@ from .sim.renode import RenodeRunner, SimResult
 from .state import RegisterFile
 
 ALL_GATES = ("behavior", "registers", "misra", "coverage")
+FIRMWARE_GATES = ("behavior", "registers")  # the ones that need the cross-compiled ELF
+
+
+def parse_gates(text: str | None) -> tuple[str, ...]:
+    """``"behavior, registers"`` -> ("behavior", "registers"). Unknown names are an error: a typo
+    must not turn into "no gates ran, so everything passed"."""
+    if not text or not text.strip():
+        return ALL_GATES
+    gates = tuple(g.strip().lower() for g in text.split(",") if g.strip())
+    for g in gates:
+        if g not in ALL_GATES:
+            close = difflib.get_close_matches(g, ALL_GATES, n=1)
+            hint = f" (did you mean {close[0]!r}?)" if close else ""
+            raise ValueError(f"unknown gate {g!r}{hint}; choose from {', '.join(ALL_GATES)}")
+    return tuple(dict.fromkeys(gates))
 
 
 def behavior_check(spec: dict, sim: SimResult) -> Report:
@@ -52,35 +68,39 @@ def behavior_check(spec: dict, sim: SimResult) -> Report:
 
 @dataclass
 class Verdict:
-    build: BuildResult
+    build: BuildResult | None  # None when no requested gate needed firmware
     sim: SimResult | None = None
     reports: dict[str, Report] = field(default_factory=dict)
+    skipped: dict[str, str] = field(default_factory=dict)  # gate -> why it did not run
 
     def passed(self, gates=ALL_GATES) -> bool:
-        if not self.build.ok:
+        if self.build is not None and not self.build.ok:
             return False
         return all(self.reports[g].passed for g in gates if g in self.reports)
 
     def feedback(self, gates=ALL_GATES, verbose: bool = False) -> str:
         """Text an agent reads after each attempt."""
-        parts = [self.build.summary()]
-        if not self.build.ok:
+        parts = [self.build.summary()] if self.build is not None else []
+        if self.build is not None and not self.build.ok:
             return parts[0]
         if self.sim is not None:
             parts.append(self.sim.summary())
         for g in gates:
             if g in self.reports:
                 parts.append(self.reports[g].to_text(verbose=verbose))
+            elif g in self.skipped:
+                parts.append(f"svd-gate[{g}]: skipped - {self.skipped[g]}")
         verdict = "ALL GATES PASS" if self.passed(gates) else "NOT DONE: fix the failures above"
         parts.append(verdict)
         return "\n\n".join(parts)
 
     def to_json(self) -> dict:
-        return {"build": {"ok": self.build.ok, "output": self.build.output[-4000:], "elf": self.build.elf},
+        return {"build": None if self.build is None else
+                {"ok": self.build.ok, "output": self.build.output[-4000:], "elf": self.build.elf},
                 "sim": None if self.sim is None else {"ok": self.sim.ok, "uart": self.sim.uart, "pins": self.sim.pins,
                                                       "accesses": len(self.sim.trace), "error": self.sim.error},
                 "reports": {k: v.to_json() for k, v in self.reports.items()},
-                "passed": self.passed(tuple(self.reports))}
+                "skipped": self.skipped, "passed": self.passed(tuple(self.reports))}
 
 
 def run_pipeline(project: str | Path, spec=None, gates=ALL_GATES, renode: str | None = None,
@@ -90,11 +110,14 @@ def run_pipeline(project: str | Path, spec=None, gates=ALL_GATES, renode: str | 
         spec = load_spec(project / "spec.yaml")
     elif not isinstance(spec, dict) or "_base" not in spec:
         spec = load_spec(spec)
-    b = build(project, spec.get("build"))
+    for g in gates:
+        if g not in ALL_GATES:
+            raise ValueError(f"unknown gate {g!r}; choose from {', '.join(ALL_GATES)}")
+    need_sim = any(g in FIRMWARE_GATES for g in gates)
+    b = build(project, spec.get("build")) if need_sim else None
     v = Verdict(build=b)
-    if not b.ok:
+    if b is not None and not b.ok:
         return v
-    need_sim = "behavior" in gates or "registers" in gates
     if need_sim:
         beh = spec.get("behavior") or {}
         simcfg = spec.get("sim") or {}
@@ -112,12 +135,18 @@ def run_pipeline(project: str | Path, spec=None, gates=ALL_GATES, renode: str | 
             rep.add(Finding(FAIL, "sim", "renode", (v.sim.error if v.sim else "") or "no trace"))
         else:
             rep = gate.check(RegisterFile.from_trace(gate.device, v.sim.trace))
-            rep.annotate(b.elf)
+            rep.annotate(b.elf, project)
         v.reports["registers"] = rep
-    if "misra" in gates and spec.get("misra") is not None:
-        from .gates.misra import run_misra
-        v.reports["misra"] = run_misra(project, spec.get("misra"))
-    if "coverage" in gates and spec.get("coverage") is not None:
-        from .gates.coverage import run_coverage
-        v.reports["coverage"] = run_coverage(project, spec.get("coverage"))
+    if "misra" in gates:
+        if spec.get("misra") is not None:
+            from .gates.misra import run_misra
+            v.reports["misra"] = run_misra(project, spec.get("misra"))
+        else:
+            v.skipped["misra"] = "no misra: section in the spec"
+    if "coverage" in gates:
+        if spec.get("coverage") is not None:
+            from .gates.coverage import run_coverage
+            v.reports["coverage"] = run_coverage(project, spec.get("coverage"))
+        else:
+            v.skipped["coverage"] = "no coverage: section in the spec"
     return v

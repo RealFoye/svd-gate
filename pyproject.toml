@@ -16,7 +16,7 @@ dependencies = ["pyyaml>=6"]
 mcp = ["mcp>=1.2"]
 agent = ["anthropic>=0.40"]
 all = ["svd-gate[mcp,agent]"]
-dev = ["svd-gate[all]", "pytest>=8"]
+dev = ["svd-gate[all]", "pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 svd-gate = "svdgate.cli:main"
@@ -31,3 +31,10 @@ svdgate = ["data/*.svd"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 markers = ["slow: needs Renode and the ARM toolchain"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

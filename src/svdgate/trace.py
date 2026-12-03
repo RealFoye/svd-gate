@@ -61,10 +61,10 @@ def parse_repl(path: str | Path, renode_root: str | Path | None = None, _seen=No
         return {}
     _seen.add(path.resolve())
     out: dict[str, int] = {}
-    lines = path.read_text().splitlines()
+    lines = [ln.split("//")[0].rstrip() for ln in path.read_text().splitlines()]
     i = 0
     while i < len(lines):
-        line = lines[i].split("//")[0].rstrip()
+        line = lines[i]
         m = _REPL_USING_RE.match(line.strip())
         if m:
             inc = Path(m.group(1))
@@ -82,14 +82,17 @@ def parse_repl(path: str | Path, renode_root: str | Path | None = None, _seen=No
         if m:
             out[m.group("name")] = int(m.group("addr"), 16)
         elif re.match(r"^[A-Za-z_]\w*\s*:\s*[\w.]+\s*@\s*\{", line):
+            # multi-registration block: the first "sysbus 0x..." inside the braces, which may
+            # open and close on this line or span the following ones
             name = line.split(":")[0].strip()
-            j = i + 1
-            while j < len(lines) and "}" not in lines[j - 1]:
-                mm = _REPL_MULTI_RE.search(lines[j])
-                if mm:
-                    out.setdefault(name, int(mm.group(1), 16))
-                    break
+            block = line.split("{", 1)[1]
+            j = i
+            while "}" not in block and j + 1 < len(lines):
                 j += 1
+                block += "\n" + lines[j]
+            mm = _REPL_MULTI_RE.search(block.split("}")[0] if "}" in block else block)
+            if mm:
+                out.setdefault(name, int(mm.group(1), 16))
         i += 1
     return out
 
@@ -118,20 +121,29 @@ def parse_renode_log(text: str, device_bases: dict[str, int]) -> list[Access]:
     return out
 
 
+def _num(v) -> int:
+    return int(v, 0) if isinstance(v, str) else int(v)
+
+
 def load_jsonl(path: str | Path) -> list[Access]:
     out = []
-    for line in Path(path).read_text().splitlines():
+    for n, line in enumerate(Path(path).read_text().splitlines(), 1):
         line = line.strip()
-        if not line:
+        if not line or line.startswith("#"):
             continue
-        d = json.loads(line)
-        op = str(d.get("op", "W")).upper()[0]
-        addr = d.get("addr", d.get("address"))
-        out.append(Access(op=op, address=int(addr, 0) if isinstance(addr, str) else int(addr),
-                          value=int(d["value"], 0) if isinstance(d["value"], str) else int(d["value"]),
-                          size=int(d.get("size", 4)),
-                          pc=(int(d["pc"], 0) if isinstance(d.get("pc"), str) else d.get("pc")),
-                          source=d.get("source", "")))
+        try:
+            d = json.loads(line)
+            op = str(d.get("op", "W")).upper()[:1]
+            if op not in ("R", "W"):
+                raise ValueError(f"op must be R or W, got {d.get('op')!r}")
+            addr = d.get("addr", d.get("address"))
+            if addr is None or "value" not in d:
+                raise ValueError("needs address (or addr) and value")
+            out.append(Access(op=op, address=_num(addr), value=_num(d["value"]), size=int(d.get("size", 4)),
+                              pc=None if d.get("pc") is None else _num(d["pc"]),
+                              source=str(d.get("source", ""))))
+        except (ValueError, TypeError, AttributeError) as e:
+            raise ValueError(f"{path}:{n}: bad trace line ({e}): {line[:120]}") from None
     return out
 
 
@@ -147,13 +159,32 @@ def load_snapshot(path: str | Path, device=None) -> dict[int, int]:
         raw = yaml.safe_load(p.read_text())
     else:
         raw = json.loads(p.read_text())
+    if not isinstance(raw, dict):
+        raise ValueError(f"{p}: a snapshot is a mapping of address or PERIPH.REG to value")
     out: dict[int, int] = {}
     for k, v in raw.items():
-        val = int(v, 0) if isinstance(v, str) else int(v)
-        if isinstance(k, int) or "." not in str(k):
-            out[int(str(k), 16) if not isinstance(k, int) else k] = val
-        else:
+        val = _num(v)
+        if isinstance(k, int):
+            k_addr = k
+        elif "." in str(k):
             if device is None:
                 raise ValueError(f"snapshot key {k!r} needs an SVD to resolve")
-            out[device.register(k).address] = val
+            k_addr = device.register(str(k)).address
+        else:
+            k_addr = _snapshot_address(str(k))
+        out[k_addr] = val
     return out
+
+
+def _snapshot_address(key: str) -> int:
+    """``0x40004408`` and bare hex (``40004408``) are hex. A bare run of 9+ decimal digits is
+    an integer key as ``json.dumps`` writes it (``1073759240``): as hex it would not fit 32 bits."""
+    t = key.strip().lower()
+    try:
+        if t.startswith("0x"):
+            return int(t, 16)
+        if t.isdigit() and len(t) > 8:
+            return int(t, 10)
+        return int(t, 16)
+    except ValueError:
+        raise ValueError(f"snapshot key {key!r} is neither an address nor PERIPH.REG") from None

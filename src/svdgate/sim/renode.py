@@ -146,18 +146,19 @@ class RenodeRunner:
                                   capture_output=True, text=True, timeout=self.timeout, cwd=str(self.root))
             stdout = proc.stdout + proc.stderr
         except subprocess.TimeoutExpired as e:
-            return SimResult(ok=False, error=f"Renode timed out after {self.timeout}s",
-                             stdout=(e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else str(e.stdout or ""))
+            out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else str(e.stdout or "")
+            return SimResult(ok=False, error=f"Renode timed out after {self.timeout}s", stdout=out)
         res = SimResult(ok=True, log_path=str(log), stdout=stdout)
         if "__END__" not in stdout:
             res.ok = False
             res.error = "Renode did not finish the script: " + " | ".join(
-                l for l in stdout.splitlines() if "rror" in l or "No such" in l)[:500]
+                ln for ln in stdout.splitlines() if "rror" in ln or "No such" in ln)[:500]
         for u, f in uart_files.items():
             res.uart[u] = f.read_text(errors="replace") if f.exists() else ""
         log_text = log.read_text(errors="replace") if log.exists() else ""
         res.trace = parse_renode_log(log_text, bases)
-        res.warnings = [l.split("] ", 1)[-1] for l in log_text.splitlines() if "[WARNING]" in l or "[ERROR]" in l]
+        res.warnings = [ln.split("] ", 1)[-1] for ln in log_text.splitlines()
+                        if "[WARNING]" in ln or "[ERROR]" in ln]
         if "CPU abort" in log_text or "HardFault" in stdout:
             res.warnings.insert(0, "CPU fault detected")
         for port, marker in markers.items():

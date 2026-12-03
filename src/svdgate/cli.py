@@ -6,22 +6,51 @@ import json
 import sys
 from pathlib import Path
 
-from .gate import Gate, decode, device_for, load_spec
+from . import __version__
+from .gate import Gate, _is_file, decode, device_for, gdb_dump_script, load_spec, registers_needed
 from .state import RegisterFile
 from .trace import dump_jsonl, load_jsonl, load_snapshot, parse_renode_log, parse_repl
 
 
+class UsageError(Exception):
+    pass
+
+
 def _load_state(args, device) -> RegisterFile:
+    given = [o for o in ("snapshot", "trace", "renode_log") if getattr(args, o)]
+    if len(given) > 1:
+        raise UsageError("give only one of --snapshot, --trace or --renode-log")
     if args.snapshot:
         return RegisterFile.from_snapshot(device, load_snapshot(args.snapshot, device))
     if args.trace:
         return RegisterFile.from_trace(device, load_jsonl(args.trace))
     if args.renode_log:
         if not args.repl:
-            sys.exit("--renode-log needs --repl (the platform .repl, for device base addresses)")
+            raise UsageError("--renode-log needs --repl (the platform .repl, for device base addresses)")
         bases = parse_repl(args.repl, args.renode_root)
         return RegisterFile.from_trace(device, parse_renode_log(Path(args.renode_log).read_text(), bases))
-    sys.exit("give one of --snapshot, --trace or --renode-log")
+    raise UsageError("give one of --snapshot, --trace or --renode-log")
+
+
+def _fmt(args) -> str:
+    return "json" if getattr(args, "json", False) else getattr(args, "format", "text")
+
+
+def _emit(args, text: str, data: dict | None, reports: list, spec_path=None, project=None) -> None:
+    fmt = _fmt(args)
+    if fmt == "sarif":
+        from .sarif import to_sarif
+        out = json.dumps(to_sarif(reports, spec_path, project=project), indent=2)
+    elif fmt == "json":
+        out = json.dumps(data, indent=2)
+    else:
+        out = text
+    if getattr(args, "output", None):
+        Path(args.output).write_text(out + "\n")
+        if fmt != "text":  # keep a human summary on the console for CI logs
+            print(text if fmt == "sarif" else f"wrote {args.output}")
+    else:
+        print(out)
 
 
 def cmd_check(args) -> int:
@@ -30,8 +59,9 @@ def cmd_check(args) -> int:
     rf = _load_state(args, dev)
     rep = Gate(spec, dev).check(rf)
     if args.elf:
-        rep.annotate(args.elf)
-    print(rep.dumps() if args.json else rep.to_text(verbose=args.verbose))
+        rep.annotate(args.elf, spec.get("_base"))
+    spec_path = args.spec if _is_file(args.spec) else None
+    _emit(args, rep.to_text(verbose=args.verbose), rep.to_json(), [rep], spec_path, spec.get("_base"))
     return 0 if rep.passed else 1
 
 
@@ -39,6 +69,8 @@ def cmd_decode(args) -> int:
     spec = load_spec(args.spec) if args.spec else {"_base": "."}
     dev = device_for(spec, args.svd)
     if args.value is not None:
+        if not args.register:
+            raise UsageError("decode --value needs a register, e.g. svd-gate decode RCC.CFGR --value 0x940A")
         reg = dev.register(args.register)
         v = int(args.value, 0)
         print(f"{reg.qualname()} @ {reg.address:#010x} = {v:#010x}")
@@ -54,34 +86,56 @@ def cmd_decode(args) -> int:
     return 0
 
 
+def cmd_needs(args) -> int:
+    spec = load_spec(args.spec)
+    regs = registers_needed(spec, device_for(spec, args.svd))
+    if args.gdb:
+        out = gdb_dump_script(regs)
+    elif args.json:
+        out = json.dumps([{**r, "address": f"{r['address']:#010x}"} for r in regs], indent=2)
+    else:
+        out = "\n".join(f"{r['name']:<22} {r['address']:#010x}" for r in regs)
+    if args.output:
+        Path(args.output).write_text(out if out.endswith("\n") else out + "\n")
+    else:
+        print(out, end="" if out.endswith("\n") else "\n")
+    return 0
+
+
 def cmd_run(args) -> int:
-    from .pipeline import ALL_GATES, run_pipeline
-    gates = tuple(args.gates.split(",")) if args.gates else ALL_GATES
+    from .pipeline import parse_gates, run_pipeline
+    gates = parse_gates(args.gates)
     project = Path(args.project)
-    spec = load_spec(args.spec or (project / "spec.yaml"))
+    spec_path = args.spec or (project / "spec.yaml")
+    spec = load_spec(spec_path)
     v = run_pipeline(project, spec, gates, args.renode)
     if args.save_trace and v.sim is not None:
         dump_jsonl(v.sim.trace, args.save_trace)
-    print(json.dumps(v.to_json(), indent=2) if args.json else v.feedback(gates, verbose=args.verbose))
+    reports = [v.reports[g] for g in gates if g in v.reports]
+    _emit(args, v.feedback(gates, verbose=args.verbose), v.to_json(), reports, spec_path, project)
     return 0 if v.passed(gates) else 1
 
 
-def cmd_misra(args) -> int:
-    from .gates.misra import run_misra
+def _single_gate(args, name: str) -> int:
     project = Path(args.project)
-    spec = load_spec(args.spec or (project / "spec.yaml"))
-    rep = run_misra(project, spec.get("misra") or {})
-    print(rep.to_text(verbose=args.verbose))
+    spec_path = args.spec or (project / "spec.yaml")
+    spec = load_spec(spec_path)
+    if name == "misra":
+        from .gates.misra import run_misra
+        rep = run_misra(project, spec.get("misra") or {})
+    else:
+        from .gates.coverage import run_coverage
+        rep = run_coverage(project, spec.get("coverage") or {})
+    _emit(args, rep.to_text(verbose=args.verbose), rep.to_json(), [rep], spec_path, project)
     return 0 if rep.passed else 1
+
+
+def cmd_misra(args) -> int:
+    return _single_gate(args, "misra")
 
 
 def cmd_coverage(args) -> int:
-    from .gates.coverage import run_coverage
-    project = Path(args.project)
-    spec = load_spec(args.spec or (project / "spec.yaml"))
-    rep = run_coverage(project, spec.get("coverage") or {})
-    print(rep.to_text(verbose=args.verbose))
-    return 0 if rep.passed else 1
+    return _single_gate(args, "coverage")
 
 
 def cmd_mcp(args) -> int:
@@ -102,6 +156,7 @@ def cmd_bench(args) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="svd-gate", description="Register-level verification for firmware agents")
+    ap.add_argument("--version", action="version", version=f"svd-gate {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def state_args(p):
@@ -112,12 +167,18 @@ def main(argv=None) -> int:
         p.add_argument("--repl", help="Renode platform .repl for --renode-log")
         p.add_argument("--renode-root", help="Renode install dir, to resolve 'using' includes")
 
+    def output_args(p, formats=("text", "json", "sarif")):
+        p.add_argument("--format", choices=formats, default="text",
+                       help="text (default), json, or sarif (GitHub code scanning)")
+        p.add_argument("--json", action="store_true", help="same as --format json")
+        p.add_argument("-o", "--output", help="write the report to a file instead of stdout")
+        p.add_argument("-v", "--verbose", action="store_true", help="also list passing checks")
+
     p = sub.add_parser("check", help="check a register state against a spec")
     p.add_argument("spec")
     state_args(p)
     p.add_argument("--elf", help="map write PCs to source lines")
-    p.add_argument("--json", action="store_true")
-    p.add_argument("-v", "--verbose", action="store_true")
+    output_args(p)
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("decode", help="decode a register value, or a whole trace, field by field")
@@ -128,21 +189,30 @@ def main(argv=None) -> int:
     state_args(p)
     p.set_defaults(func=cmd_decode)
 
+    p = sub.add_parser("needs", help="list the registers a spec's checks read (what to dump from a board)")
+    p.add_argument("spec")
+    p.add_argument("--svd", help="SVD file (default: spec's svd, else the bundled STM32F407 core SVD)")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--json", action="store_true", help="JSON list of {name, address, size}")
+    g.add_argument("--gdb", action="store_true",
+                   help="a GDB script that prints them as a --snapshot JSON (run it against any GDB server)")
+    p.add_argument("-o", "--output", help="write to a file instead of stdout")
+    p.set_defaults(func=cmd_needs)
+
     p = sub.add_parser("run", help="build, simulate in Renode, and run the gates")
     p.add_argument("project")
     p.add_argument("--spec")
-    p.add_argument("--gates", help="comma list of behavior,registers,misra,coverage")
+    p.add_argument("--gates", help="comma list of behavior,registers,misra,coverage (default: all)")
     p.add_argument("--renode")
     p.add_argument("--save-trace")
-    p.add_argument("--json", action="store_true")
-    p.add_argument("-v", "--verbose", action="store_true")
+    output_args(p)
     p.set_defaults(func=cmd_run)
 
     for name, fn in (("misra", cmd_misra), ("coverage", cmd_coverage)):
         p = sub.add_parser(name, help=f"run only the {name} gate")
         p.add_argument("project")
         p.add_argument("--spec")
-        p.add_argument("-v", "--verbose", action="store_true")
+        output_args(p)
         p.set_defaults(func=fn)
 
     p = sub.add_parser("mcp", help="serve the tools over MCP (stdio)")
@@ -169,7 +239,15 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_bench)
 
     args = ap.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except UsageError as e:
+        ap.exit(2, f"svd-gate {args.cmd}: {e}\n")
+    except (ValueError, KeyError, FileNotFoundError, OSError) as e:
+        # spec problems, unknown registers, missing files: a message, not a traceback
+        msg = e.args[0] if isinstance(e, KeyError) and e.args else e
+        ap.exit(2, f"svd-gate {args.cmd}: error: {msg}\n")
+    return 2
 
 
 if __name__ == "__main__":

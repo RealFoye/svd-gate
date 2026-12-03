@@ -22,6 +22,7 @@ from .trace import Access
 
 NVIC_ISER = 0xE000E100
 NVIC_ICER = 0xE000E180
+NVIC_SPAN = 0x40  # 16 registers: up to 496 IRQs (ARMv8-M)
 
 
 @dataclass
@@ -39,6 +40,7 @@ class RegisterFile:
         self.regs: dict[int, RegState] = {}
         self.unknown_writes: list[Access] = []
         self.seq = 0
+        self.source = "trace"  # or "snapshot": values only, no write order
 
     # ------------------------------------------------------------ access
     def state(self, address: int) -> RegState:
@@ -82,83 +84,132 @@ class RegisterFile:
         st.writes.append((value, None, self.seq))
 
     # ------------------------------------------------------------ replay
+    def _chunks(self, a: Access) -> list[tuple[int, Register | None, int, int]]:
+        """Split an access into per-register pieces: [(state key, register, mask, value)].
+
+        Mask and value are relative to the register's bit 0. Most accesses hit one
+        register; a word store across two 16-bit registers becomes two pieces. Bytes
+        that land in padding next to a narrow register are dropped. An access that
+        hits no register at all is kept against its aligned word, as before.
+        """
+        size = max(1, int(a.size))
+        reg = self.device.register_at(a.address)
+        if reg is not None:
+            off = a.address - reg.address
+            if off + size <= max(1, reg.size // 8):
+                lane = off * 8
+                mask = (((1 << (size * 8)) - 1) << lane) & ((1 << reg.size) - 1)
+                return [(reg.address, reg, mask, (a.value << lane) & mask)]
+        pieces: dict[int, list] = {}
+        hit = False
+        for i in range(size):
+            addr = a.address + i
+            r = self.device.register_at(addr)
+            if r is None:
+                continue
+            hit = True
+            lane = (addr - r.address) * 8
+            piece = pieces.setdefault(r.address, [r, 0, 0])
+            piece[1] |= 0xFF << lane
+            piece[2] |= ((a.value >> (8 * i)) & 0xFF) << lane
+        if hit:
+            return [(addr, r, m, v) for addr, (r, m, v) in pieces.items()]
+        word = a.address & ~3
+        if self.device.register_at(word) is not None:
+            return []  # padding bytes next to a narrow register
+        lane = (a.address & 3) * 8
+        mask = (((1 << (size * 8)) - 1) << lane) & 0xFFFFFFFF
+        return [(word, None, mask, (a.value << lane) & mask)]
+
     def apply(self, a: Access) -> None:
         self.seq += 1
-        reg_addr = a.address & ~3
-        lane = (a.address & 3) * 8
-        lane_mask = ((1 << (a.size * 8)) - 1) << lane if a.size < 4 else 0xFFFFFFFF
-        val32 = (a.value << lane) & 0xFFFFFFFF if a.size < 4 else a.value & 0xFFFFFFFF
-
         if a.op == "R":
-            st = self.state(reg_addr)
-            st.observed = (st.observed or 0) & ~lane_mask | val32
-            if st.register is not None:
-                ro = 0
-                for f in st.register.real_fields:
-                    if f.access == "read-only":
-                        ro |= f.mask
-                ro &= lane_mask
-                st.value = (st.value & ~ro) | (val32 & ro)
+            for key, reg, mask, val in self._chunks(a):
+                st = self.state(key)
+                st.observed = ((st.observed or 0) & ~mask) | val
+                if reg is not None:
+                    ro = 0
+                    for f in reg.real_fields:
+                        if f.access == "read-only":
+                            ro |= f.mask
+                    ro &= mask
+                    st.value = (st.value & ~ro) | (val & ro)
             return
 
-        reg = self.device.register_at(reg_addr)
-        if reg is None:
-            self.unknown_writes.append(a)
-            st = self.state(reg_addr)
-            st.value = (st.value & ~lane_mask) | val32
-            st.written = True
-            st.writes.append((st.value, a.pc, self.seq))
-            return
+        word = a.address & ~3
+        lane = (a.address & 3) * 8
+        size = max(1, int(a.size))
+        word_mask = (((1 << (size * 8)) - 1) << lane) & 0xFFFFFFFF
+        val32 = (a.value << lane) & word_mask
 
-        # Cortex-M NVIC set/clear-enable pairs
-        if NVIC_ICER <= reg_addr < NVIC_ICER + 0x20:
-            target = self.state(NVIC_ISER + (reg_addr - NVIC_ICER))
+        # Cortex-M NVIC set/clear-enable pairs: architectural, so handled whether or not
+        # the SVD describes the NVIC (most vendor SVDs do not)
+        if NVIC_ICER <= word < NVIC_ICER + NVIC_SPAN:
+            target = self.state(NVIC_ISER + (word - NVIC_ICER))
             target.value &= ~val32
             target.written = True
             target.writes.append((target.value, a.pc, self.seq))
-            self.state(reg_addr).writes.append((val32, a.pc, self.seq))
+            self.state(word).writes.append((val32, a.pc, self.seq))
             return
-        if NVIC_ISER <= reg_addr < NVIC_ISER + 0x20:
-            st = self.state(reg_addr)
+        if NVIC_ISER <= word < NVIC_ISER + NVIC_SPAN:
+            st = self.state(word)
             st.value |= val32
             st.written = True
             st.writes.append((st.value, a.pc, self.seq))
             return
 
         # GPIO bit set/reset registers act on ODR
-        if self._gpio_bsrr(reg, val32, lane_mask, a.pc):
+        wreg = self.device.register_at(word)
+        if wreg is not None and wreg.address == word and self._gpio_bsrr(wreg, val32, word_mask, a.pc):
             return
 
-        st = self.state(reg_addr)
-        new = st.value
+        chunks = self._chunks(a)
+        if len(chunks) == 1 and chunks[0][1] is None:
+            self.unknown_writes.append(a)
+        for key, reg, mask, val in chunks:
+            st = self.state(key)
+            if reg is None:
+                st.value = (st.value & ~mask) | val
+            else:
+                st.value = self._write_fields(reg, st.value, mask, val)
+            st.written = True
+            st.writes.append((st.value, a.pc, self.seq))
+
+    @staticmethod
+    def _write_fields(reg: Register, old: int, lane_mask: int, val: int) -> int:
+        """Apply a write of ``val`` (bits in ``lane_mask``) to a register holding ``old``."""
+        new = old
         handled = 0
         for f in reg.real_fields:
             m = f.mask & lane_mask
             if not m:
                 continue
-            mw = (f.modified_write or "").lower()
-            w = val32 & m
+            handled |= m
             if f.access == "read-only":
-                handled |= m
                 continue
+            mw = (f.modified_write or "").lower()
+            w = val & m
             if mw == "onetoset":
                 new |= w
-            elif mw in ("onetoclear", "clear"):
+            elif mw == "onetoclear":
                 new &= ~w
             elif mw == "onetotoggle":
                 new ^= w
             elif mw == "zerotoclear":
-                new &= ~(m & ~val32)
+                new &= ~(m & ~val)
             elif mw == "zerotoset":
-                new |= (m & ~val32)
-            else:
+                new |= m & ~val
+            elif mw == "zerototoggle":
+                new ^= m & ~val
+            elif mw == "clear":       # any write clears the field
+                new &= ~m
+            elif mw == "set":         # any write sets the field
+                new |= m
+            else:                     # plain write ("modify" or none)
                 new = (new & ~m) | w
-            handled |= m
         rest = lane_mask & ~handled
-        new = (new & ~rest) | (val32 & rest)
-        st.value = new & 0xFFFFFFFF
-        st.written = True
-        st.writes.append((st.value, a.pc, self.seq))
+        new = (new & ~rest) | (val & rest)
+        return new & ((1 << reg.size) - 1)
 
     def _gpio_bsrr(self, reg: Register, val32: int, lane_mask: int, pc) -> bool:
         name = reg.name.upper()
@@ -184,15 +235,16 @@ class RegisterFile:
         return True
 
     @classmethod
-    def from_trace(cls, device: Device, accesses: list[Access]) -> "RegisterFile":
+    def from_trace(cls, device: Device, accesses: list[Access]) -> RegisterFile:
         rf = cls(device)
         for a in accesses:
             rf.apply(a)
         return rf
 
     @classmethod
-    def from_snapshot(cls, device: Device, values: dict[int, int]) -> "RegisterFile":
+    def from_snapshot(cls, device: Device, values: dict[int, int]) -> RegisterFile:
         rf = cls(device)
+        rf.source = "snapshot"
         for addr, v in values.items():
             rf.set(addr, v)
         return rf
