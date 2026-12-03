@@ -43,7 +43,9 @@ _LINES = [
      [30_000_000, 64_000_000, 90_000_000, 100_000_000]),
     (("STM32F427", "STM32F429", "STM32F437", "STM32F439", "STM32F446", "STM32F469", "STM32F479"),
      "STM32F42x/43x/446/469/479",
-     {"sysclk_max": 180_000_000, "pclk1_max": 45_000_000, "pclk2_max": 90_000_000},
+     {"sysclk_max": 180_000_000, "pclk1_max": 45_000_000, "pclk2_max": 90_000_000,
+      # above these, the datasheets' operating conditions need over-drive mode (PWR_CR.ODEN/ODSWEN)
+      "no_od": {"HCLK": 168_000_000, "PCLK1": 42_000_000, "PCLK2": 84_000_000}},
      [30_000_000, 60_000_000, 90_000_000, 120_000_000, 150_000_000, 180_000_000]),
 ]
 
@@ -105,6 +107,24 @@ class ClockTree:
 
 def mhz(hz: float) -> str:
     return f"{hz / 1e6:.6g} MHz"
+
+
+def _overdrive(rf: RegisterFile, over: str) -> Finding:
+    """F42x/43x/446/469/479 above 168 MHz (or PCLK1 > 42 / PCLK2 > 84 MHz) need over-drive on."""
+    why = f"{over}: needs over-drive mode (PWR_CR.ODEN and ODSWEN)"
+    try:
+        oden = rf.device.resolve("PWR.CR.ODEN")[1]
+        odswen = rf.device.resolve("PWR.CR.ODSWEN")[1]
+    except KeyError:
+        return Finding(WARN, "clock.overdrive", "PWR.CR",
+                       why + "; the SVD has no PWR_CR.ODEN/ODSWEN, so it was not checked")
+    cr = rf.value("PWR.CR")
+    on = bool(oden.get(cr) and odswen.get(cr))
+    return Finding(PASS if on else FAIL, "clock.overdrive", "PWR.CR.ODSWEN", why, "ODEN=1 ODSWEN=1",
+                   f"ODEN={oden.get(cr)} ODSWEN={odswen.get(cr)}",
+                   None if on else "before raising the clocks (PWR clock on): set PWR_CR.ODEN, wait for "
+                                   "PWR_CSR.ODRDY, set PWR_CR.ODSWEN, wait for ODSWRDY",
+                   None if on else rf.last_writer("PWR.CR"))
 
 
 def clock_tree(rf: RegisterFile, hse_hz: float | None = None, findings: list[Finding] | None = None,
@@ -217,6 +237,13 @@ def clock_tree(rf: RegisterFile, hse_hz: float | None = None, findings: list[Fin
             fix = f"set PPRE2 so APB2 = HCLK/{need} ({mhz(hclk / need)})"
         fs.append(Finding(PASS if ok else FAIL, "clock.limit", fld, f"{name} {mhz(val)} vs max {mhz(lim)}",
                           f"<= {mhz(lim)}", mhz(val), fix))
+
+    no_od = L.get("no_od") or {}
+    over = [f"{n} {mhz(v)} > {mhz(no_od[n])}" for n, v in (("HCLK", hclk), ("PCLK1", tree.pclk1),
+                                                           ("PCLK2", tree.pclk2))
+            if n in no_od and v > no_od[n] * 1.0001]
+    if over:
+        fs.append(_overdrive(rf, ", ".join(over)))
 
     if dev.has_peripheral("FLASH") and dev.peripheral("FLASH").has_register("ACR"):
         lat = dev.resolve("FLASH.ACR.LATENCY")[1].get(rf.value("FLASH.ACR"))

@@ -17,11 +17,14 @@ from dataclasses import dataclass
 
 from .findings import FAIL, PASS, WARN, Finding, Report
 from .state import RegisterFile
-from .svd import Device
+from .svd import Device, Field, Register
 
 NVIC_ISER = 0xE000E100
 STATUS_LIKE = {"SR", "ISR", "ICR", "IFCR", "LIFCR", "HIFCR", "EGR", "DR", "TDR", "RDR", "CNT", "SWIER", "PR",
                "ISER0", "ISER1", "ISER2", "ICER0", "ICER1", "ICER2"}
+# STM32 timers with a 32-bit counter (TIM23/24 are H7's). Only consulted when the SVD splits ARR
+# into ARR_H/ARR_L, which ST's F2/F4 SVDs do for every timer, 16-bit TIM3/TIM4 included.
+TIMER_32BIT = {"TIM2", "TIM5", "TIM23", "TIM24"}
 
 
 def mhz(hz: float) -> str:
@@ -97,22 +100,43 @@ def rcc_gate(dev: Device, periph: str) -> tuple[str, str, str] | None:
                 rst = ""
                 for rreg in (f"{mm.group('bus')}RSTR{mm.group('n')}", f"{mm.group('bus')}_RSTR{mm.group('n')}"):
                     if rcc.has_register(rreg):
-                        rf = a[:-2] + "RST"
-                        if rcc.register(rreg).has_field(rf):
+                        rf = _reset_bit(rcc.register(rreg), a, reg.field(a))
+                        if rf:
                             rst = f"RCC.{rreg}.{rf}"
                         break
                 return bus, f"RCC.{reg.name}.{a}", rst
     return None
 
 
+def _reset_bit(rstr: Register, en_name: str, en: Field) -> str | None:
+    """The reset bit that goes with an enable bit: ``USART2EN`` -> ``USART2RST``. ST's F4 SVDs
+    spell the USART2/3 reset bits ``UART2RST``/``UART3RST``, so try both spellings, then the
+    one-bit ``...RST`` field at the enable bit's position (STM32 RSTR/ENR pairs share a layout)."""
+    base = en_name[:-2].upper()
+    for n in dict.fromkeys((base, base.replace("USART", "UART"), base.replace("UART", "USART"))):
+        if rstr.has_field(n + "RST"):
+            return rstr.field(n + "RST").name
+    same = [f for f in rstr.real_fields if f.lsb == en.lsb and f.width == 1 and f.name.upper().endswith("RST")]
+    return same[0].name if len(same) == 1 else None
+
+
+def _stem(name: str) -> str:
+    """``TIM1_UP_TIM10`` -> ``TIM``, ``OTG_FS_WKUP`` -> ``OTG``, ``USART2`` -> ``USART``."""
+    return re.split(r"[_\d]", name.upper(), maxsplit=1)[0]
+
+
 def find_irq(dev: Device, periph: str, prefer: tuple[str, ...] = ()) -> tuple[str, int] | None:
-    """The interrupt line for a peripheral. Looks at the peripheral's own ``<interrupt>``s,
-    then at any interrupt whose name has the peripheral as a token (``TIM1_UP_TIM10`` serves
-    TIM10). ``prefer`` picks among several: ``("UP",)`` gives a timer's update vector."""
+    """The interrupt line for a peripheral: any interrupt whose name has the peripheral as a
+    token (``TIM2``; ``TIM1_UP_TIM10`` serves TIM10), wherever the SVD lists it, else the
+    peripheral's own ``<interrupt>``s (``ADC`` for ADC1) that are not named after a different
+    peripheral. ST's F401/F411 SVDs list interrupts under the wrong peripheral (TIM2's own is
+    SPI3, USART1's is OTG_FS_WKUP; TIM2's sits under GPIOA): no answer beats a wrong one.
+    ``prefer`` picks among several: ``("UP",)`` gives a timer's update vector."""
     pu = periph.upper()
-    cands = dict(dev.interrupts_of(periph)) if dev.has_peripheral(periph) else {}
-    if not cands:
-        cands = {k: v for k, v in dev.all_interrupts().items() if pu in k.upper().split("_")}
+    cands = {k: v for k, v in dev.all_interrupts().items() if pu in k.upper().split("_")}
+    if not cands and dev.has_peripheral(periph):
+        others = {_stem(p) for p in dev.peripherals} - {_stem(pu)}
+        cands = {k: v for k, v in dev.interrupts_of(periph).items() if _stem(k) not in others}
     if not cands:
         return None
     for pref in prefer:
@@ -124,6 +148,15 @@ def find_irq(dev: Device, periph: str, prefer: tuple[str, ...] = ()) -> tuple[st
             return k, v
     k = next(iter(cands))
     return k, cands[k]
+
+
+def counter_bits(dev: Device, timer: str) -> int:
+    """Width of a timer's auto-reload register: the ARR field, or, when the SVD splits it into
+    ARR_H/ARR_L (and so cannot tell 16- from 32-bit timers), 32 for TIMER_32BIT and 16 otherwise."""
+    reg = dev.register(f"{timer}.ARR")
+    if reg.has_field("ARR_H") and reg.has_field("ARR_L"):
+        return 32 if timer.upper() in TIMER_32BIT else 16
+    return reg.defined_mask.bit_length() or 16
 
 
 def _int(v) -> int:
@@ -395,10 +428,8 @@ class Checker:
             tol = float(spec.get("tolerance_pct", 0.5))
             tclk = self.clocks.bus(bus, timer=True) if bus else None
             psc = self.rf.field(f"{name}.PSC.PSC")
-            arr_reg = self.dev.register(f"{name}.ARR")
-            arr_mask = arr_reg.defined_mask or 0xFFFF   # vendor SVDs may split ARR into ARR_H/ARR_L
-            arr = self.rf.value(f"{name}.ARR") & arr_mask
-            arr_bits = arr_mask.bit_length()
+            arr_bits = counter_bits(self.dev, name)
+            arr = self.rf.value(f"{name}.ARR") & ((1 << arr_bits) - 1)
             # advanced timers (TIM1/8/15-17/20) only raise an update every RCR+1 overflows, and in
             # center-aligned mode (CMS != 0) an update comes at each over- *and* underflow,
             # i.e. every ARR ticks instead of ARR+1

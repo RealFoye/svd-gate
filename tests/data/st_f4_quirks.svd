@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What ST's own STM32F4 SVDs (as published in cmsis-svd-data) do, cut down for unit tests:
+     * F401/F411: interrupts listed under the wrong peripheral (TIM2's <interrupt> is SPI3,
+       the TIM2 and TIM3 vectors sit under GPIOA, USART1's is OTG_FS_WKUP) and USART2 has none;
+     * F401/F407/F411/F429: the USART2 reset bit is called UART2RST;
+     * F401/F407/F411/F429: ARR split into ARR_H/ARR_L on every timer, 16-bit TIM3 included;
+     * F429: PWR_CR over-drive bits ODEN/ODSWEN. -->
+<device schemaVersion="1.1">
+  <name>STM32F4QUIRKS</name>
+  <width>32</width>
+  <size>32</size>
+  <resetValue>0x00000000</resetValue>
+  <resetMask>0xFFFFFFFF</resetMask>
+  <peripherals>
+    <peripheral>
+      <name>RCC</name>
+      <baseAddress>0x40023800</baseAddress>
+      <registers>
+        <register><name>CR</name><addressOffset>0x00</addressOffset><resetValue>0x00000083</resetValue>
+          <fields>
+            <field><name>HSION</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>HSEON</name><bitOffset>16</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>PLLON</name><bitOffset>24</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register><name>PLLCFGR</name><addressOffset>0x04</addressOffset><resetValue>0x24003010</resetValue>
+          <fields>
+            <field><name>PLLM</name><bitOffset>0</bitOffset><bitWidth>6</bitWidth></field>
+            <field><name>PLLN</name><bitOffset>6</bitOffset><bitWidth>9</bitWidth></field>
+            <field><name>PLLP</name><bitOffset>16</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>PLLSRC</name><bitOffset>22</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>PLLQ</name><bitOffset>24</bitOffset><bitWidth>4</bitWidth></field>
+          </fields>
+        </register>
+        <register><name>CFGR</name><addressOffset>0x08</addressOffset>
+          <fields>
+            <field><name>SW</name><bitOffset>0</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>HPRE</name><bitOffset>4</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>PPRE1</name><bitOffset>10</bitOffset><bitWidth>3</bitWidth></field>
+            <field><name>PPRE2</name><bitOffset>13</bitOffset><bitWidth>3</bitWidth></field>
+          </fields>
+        </register>
+        <register><name>APB1RSTR</name><addressOffset>0x20</addressOffset>
+          <fields>
+            <field><name>TIM2RST</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>TIM3RST</name><bitOffset>1</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>UART2RST</name><bitOffset>17</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>I2C1RST</name><bitOffset>21</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register><name>APB1ENR</name><addressOffset>0x40</addressOffset>
+          <fields>
+            <field><name>TIM2EN</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>TIM3EN</name><bitOffset>1</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>USART2EN</name><bitOffset>17</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>I2C1EN</name><bitOffset>21</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>PWREN</name><bitOffset>28</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+
+    <peripheral>
+      <name>FLASH</name>
+      <baseAddress>0x40023C00</baseAddress>
+      <registers>
+        <register><name>ACR</name><addressOffset>0x00</addressOffset>
+          <fields><field><name>LATENCY</name><bitOffset>0</bitOffset><bitWidth>3</bitWidth></field></fields>
+        </register>
+      </registers>
+    </peripheral>
+
+    <peripheral>
+      <name>PWR</name>
+      <baseAddress>0x40007000</baseAddress>
+      <registers>
+        <register><name>CR</name><addressOffset>0x00</addressOffset><resetValue>0x0000C000</resetValue>
+          <fields>
+            <field><name>VOS</name><bitOffset>14</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>ODEN</name><bitOffset>16</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ODSWEN</name><bitOffset>17</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+
+    <peripheral>
+      <name>GPIOA</name>
+      <baseAddress>0x40020000</baseAddress>
+      <interrupt><name>TIM2</name><value>28</value></interrupt>
+      <interrupt><name>TIM3</name><value>29</value></interrupt>
+      <registers>
+        <register><name>MODER</name><addressOffset>0x00</addressOffset><resetValue>0xA8000000</resetValue>
+          <fields><field><name>MODER0</name><bitOffset>0</bitOffset><bitWidth>2</bitWidth></field></fields>
+        </register>
+      </registers>
+    </peripheral>
+
+    <peripheral>
+      <name>TIM2</name>
+      <baseAddress>0x40000000</baseAddress>
+      <interrupt><name>SPI3</name><value>51</value></interrupt>
+      <registers>
+        <register><name>CR1</name><addressOffset>0x00</addressOffset>
+          <fields>
+            <field><name>CEN</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>CMS</name><bitOffset>5</bitOffset><bitWidth>2</bitWidth></field>
+          </fields>
+        </register>
+        <register><name>DIER</name><addressOffset>0x0C</addressOffset>
+          <fields><field><name>UIE</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field></fields>
+        </register>
+        <register><name>EGR</name><addressOffset>0x14</addressOffset><access>write-only</access>
+          <fields><field><name>UG</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field></fields>
+        </register>
+        <register><name>PSC</name><addressOffset>0x28</addressOffset>
+          <fields><field><name>PSC</name><bitOffset>0</bitOffset><bitWidth>16</bitWidth></field></fields>
+        </register>
+        <register><name>ARR</name><addressOffset>0x2C</addressOffset>
+          <fields>
+            <field><name>ARR_H</name><bitOffset>16</bitOffset><bitWidth>16</bitWidth></field>
+            <field><name>ARR_L</name><bitOffset>0</bitOffset><bitWidth>16</bitWidth></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+
+    <peripheral derivedFrom="TIM2">
+      <name>TIM3</name>
+      <baseAddress>0x40000400</baseAddress>
+      <interrupt><name>SPI4</name><value>84</value></interrupt>
+    </peripheral>
+
+    <peripheral>
+      <name>SPI3</name>
+      <baseAddress>0x40003C00</baseAddress>
+      <interrupt><name>SPI2</name><value>36</value></interrupt>
+    </peripheral>
+
+    <peripheral>
+      <name>OTG_FS_GLOBAL</name>
+      <baseAddress>0x50000000</baseAddress>
+    </peripheral>
+
+    <peripheral>
+      <name>ADC1</name>
+      <baseAddress>0x40012000</baseAddress>
+      <interrupt><name>ADC</name><value>18</value></interrupt>
+    </peripheral>
+
+    <peripheral>
+      <name>USART1</name>
+      <baseAddress>0x40011000</baseAddress>
+      <interrupt><name>OTG_FS_WKUP</name><value>42</value></interrupt>
+      <registers>
+        <register><name>SR</name><addressOffset>0x00</addressOffset><resetValue>0x00C00000</resetValue>
+          <fields><field><name>TXE</name><bitOffset>7</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field></fields>
+        </register>
+        <register><name>BRR</name><addressOffset>0x08</addressOffset>
+          <fields>
+            <field><name>DIV_Mantissa</name><bitOffset>4</bitOffset><bitWidth>12</bitWidth></field>
+            <field><name>DIV_Fraction</name><bitOffset>0</bitOffset><bitWidth>4</bitWidth></field>
+          </fields>
+        </register>
+        <register><name>CR1</name><addressOffset>0x0C</addressOffset>
+          <fields>
+            <field><name>TE</name><bitOffset>3</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>PCE</name><bitOffset>10</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>M</name><bitOffset>12</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>UE</name><bitOffset>13</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register><name>CR2</name><addressOffset>0x10</addressOffset>
+          <fields><field><name>STOP</name><bitOffset>12</bitOffset><bitWidth>2</bitWidth></field></fields>
+        </register>
+      </registers>
+    </peripheral>
+
+    <peripheral derivedFrom="USART1">
+      <name>USART2</name>
+      <baseAddress>0x40004400</baseAddress>
+    </peripheral>
+  </peripherals>
+</device>

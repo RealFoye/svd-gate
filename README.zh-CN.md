@@ -121,7 +121,7 @@ svd-gate agent examples/f4-uart-timer-task --oracle full       # 还看 svd-gate
 
 STM32F4 规则检查：
 
-* **时钟树**：时钟源就绪、PLL 输入 1–2 MHz、VCO 范围、PLL48 = 48 MHz（警告）；SYSCLK/PCLK1/PCLK2 上限和 3.3 V 下 HCLK 对应的 Flash 等待周期按型号（`device:`）区分：F401（84 MHz）、F410/411/412/413（100 MHz）、F405/407/415/417（168 MHz）、F427/429/437/439/446/469/479（180 MHz）；
+* **时钟树**：时钟源就绪、PLL 输入 1–2 MHz、VCO 范围、PLL48 = 48 MHz（警告）；SYSCLK/PCLK1/PCLK2 上限和 3.3 V 下 HCLK 对应的 Flash 等待周期按型号（`device:`）区分：F401（84 MHz）、F410/411/412/413（100 MHz）、F405/407/415/417（168 MHz）、F427/429/437/439/446/469/479（180 MHz，超过 168 MHz 时要求打开 over-drive）；
 * **USART**：RCC 时钟和复位、UE/TE/RE、字长和校验、停止位、按总线时钟和 OVER8 由 BRR 算出的波特率、中断和 NVIC、TX/RX 引脚模式和复用号；
 * **定时器**：时钟、CEN、由 PSC/ARR 和"APB 分频不为 1 时定时器时钟 ×2"算出的更新频率（高级定时器计入 RCR，也支持中心对齐模式）、EGR.UG 重载 PSC、存在整除解时的差一警告、UIE 和 NVIC（能找到 `TIM1_UP_TIM10` 这类共用中断向量）；
 * **GPIO**：模式、输出类型、上下拉、速度、复用、输出电平（BSRR 和 ODR 写法都算）；
@@ -131,7 +131,7 @@ STM32F4 规则检查：
 
 ## 自带的 SVD
 
-`src/svdgate/data/STM32F407-core.svd` 由 `tools/gen_core_svd.py` 按 RM0090 生成，覆盖 RCC、FLASH、GPIOA–I、USART1–6、TIM2–7 和 NVIC 使能寄存器。ST 的完整 SVD 不在仓库里分发，用 `tools/fetch_vendor_svd.sh` 下载后在 spec 里设 `svd:` 即可。加载器处理厂商 SVD 的常见怪处：字段拆成单比特；外设、cluster、寄存器、字段、枚举值各层的 `derivedFrom`；`dim` 数组；8 位和 16 位寄存器；`modifiedWriteValues`（写 1 清零等）；奇怪的数字格式。NVIC 的使能/清除寄存器不管 SVD 有没有描述都能正确处理。
+`src/svdgate/data/STM32F407-core.svd` 由 `tools/gen_core_svd.py` 按 RM0090 生成，覆盖 RCC、FLASH、GPIOA–I、USART1–6、TIM2–7 和 NVIC 使能寄存器。ST 的完整 SVD 不在仓库里分发，用 `tools/fetch_vendor_svd.sh` 下载后在 spec 里设 `svd:` 即可。加载器处理厂商 SVD 的常见怪处：字段拆成单比特；外设、cluster、寄存器、字段、枚举值各层的 `derivedFrom`；`dim` 数组；8 位和 16 位寄存器；`modifiedWriteValues`（写 1 清零等）；奇怪的数字格式。NVIC 的使能/清除寄存器不管 SVD 有没有描述都能正确处理。规则在 ST 官方的 F401、F407、F411、F429 SVD 上跑过，能应付其中的错误：中断挂在错误的外设下（F401/F411）、复位位写成 `UART2RST`、16 位定时器的 `ARR` 也被拆成 `ARR_H`/`ARR_L`。SVD 里根本没有某个外设的中断时（F401/F411 的 USART1/2/6、TIM4/5），NVIC 检查给警告，不去猜。
 
 ## 示例里的 MISRA 偏离
 

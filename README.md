@@ -199,7 +199,7 @@ What the STM32F4 rules check:
 * **clock tree**: source ready, PLL input 1–2 MHz, VCO range, PLL48 = 48 MHz (warning),
   SYSCLK/PCLK1/PCLK2 maxima and flash wait states for HCLK at 3.3 V, per part number
   (`device:`): F401 (84 MHz), F410/411/412/413 (100 MHz), F405/407/415/417 (168 MHz),
-  F427/429/437/439/446/469/479 (180 MHz);
+  F427/429/437/439/446/469/479 (180 MHz, with over-drive on above 168 MHz);
 * **USART**: RCC clock and reset, UE/TE/RE, word length vs parity, stop bits, baud from BRR and
   the bus clock for OVER8 = 0/1, interrupts and NVIC, TX/RX pin mode and AF;
 * **timers**: clock, CEN, update rate from PSC/ARR and the ×2 timer clock rule (with RCR on
@@ -221,7 +221,12 @@ handles vendor quirks: fields split into bits, `derivedFrom` on peripherals,
 clusters, registers, fields and enumerated values, `dim` arrays, 8- and 16-bit
 registers, `modifiedWriteValues` (write-1-to-clear and friends) and odd number
 formats. NVIC set/clear-enable registers are handled whether or not the SVD
-describes them.
+describes them. The rules have been run against ST's own F401, F407, F411 and
+F429 SVDs, and cope with what those get wrong: interrupts listed under the wrong
+peripheral (F401/F411), reset bits spelt `UART2RST`, and `ARR` split into
+`ARR_H`/`ARR_L` on 16-bit timers too. Where an SVD has no interrupt for a
+peripheral at all (USART1/2/6 and TIM4/5 on F401/F411), the NVIC check is a
+warning, not a guess.
 
 ## MISRA deviations in the example
 

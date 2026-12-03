@@ -25,9 +25,22 @@ All notable changes to this project are documented here. The format follows
 - `svd-gate --version`; exit code 2 with a one-line message for bad arguments, specs or inputs.
 - Coverage gate support for clang / Apple clang (`llvm-cov gcov` text output), so it runs on macOS.
 - Timeouts for the build, MISRA and coverage steps (`timeout:` in each section).
+- STM32F42x/43x/446/469/479 above 168 MHz HCLK (or 42/84 MHz PCLK1/PCLK2) must have over-drive
+  on: `PWR_CR.ODEN` and `ODSWEN` are checked (a warning when the SVD has no such bits).
 
 ### Fixed
 
+- With ST's STM32F401/F411 SVDs the timer NVIC check looked at the wrong IRQ (TIM2 -> 51, SPI3):
+  those files list interrupts under the wrong peripheral. Interrupts named after the peripheral
+  now come first, and a peripheral's own interrupts named after another peripheral are ignored
+  (no NVIC check, with a warning, instead of a wrong one).
+- "Released from reset" was never checked for USART2/USART3 with ST's SVDs, which call the bits
+  `UART2RST`/`UART3RST`; the reset bit is also found by its position next to the enable bit.
+- Timer rate and PSC/ARR suggestions for 16-bit timers when the SVD splits `ARR` into
+  `ARR_H`/`ARR_L` (ST's F4 SVDs do this for TIM3/TIM4 too): suggested ARR values no longer
+  exceed 65535, and bits above 15 are ignored.
+- The bundled SVD gave TIM6/TIM7 general-purpose timer registers (DIR, CMS, SMCR, channels);
+  they are basic timers.
 - SVD `derivedFrom` is resolved for peripherals, clusters, registers, fields and enumerated values;
   derived peripherals keep their parent's registers and defaults.
 - Trace replay of 8- and 16-bit registers: byte and halfword stores land in the right register,

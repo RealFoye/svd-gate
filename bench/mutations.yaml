@@ -73,7 +73,7 @@ mutations:
   - id: wrong_af
     label: bug
     category: pins
-    why: AF8 is USART4..6 on this pin, not USART2
+    why: AF8 (UART4/5, USART6) has no function on PA2; USART2_TX is AF7
     edits: [{find: "| (7u << 8);   /* AF7 */", replace: "| (8u << 8);   /* AF7 */"}]
   - id: pa2_as_output
     label: bug

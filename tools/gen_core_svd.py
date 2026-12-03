@@ -131,12 +131,24 @@ def tim_regs(arr_width):
     ]
 
 
+# Basic timers (RM0090 section 19): no direction, center-aligned mode, slave controller or channels
+BASIC_TIM_REGS = [
+    ("CR1", 0x00, 0, [f("CEN", 0), f("UDIS", 1), f("URS", 2), f("OPM", 3), f("ARPE", 7)]),
+    ("CR2", 0x04, 0, [f("MMS", 4, 3)]),
+    ("DIER", 0x0C, 0, [f("UIE", 0), f("UDE", 8)]),
+    ("SR", 0x10, 0, [f("UIF", 0, mwv="zeroToClear")]),
+    ("EGR", 0x14, 0, [f("UG", 0, access="write-only")]),
+    ("CNT", 0x24, 0, [f("CNT", 0, 16)]),
+    ("PSC", 0x28, 0, [f("PSC", 0, 16)]),
+    ("ARR", 0x2C, 0xFFFF, [f("ARR", 0, 16)]),
+]
+
 TIM = [("TIM2", 0x40000000, "TIM", [("TIM2", 28)], tim_regs(32)),
        ("TIM3", 0x40000400, "TIM", [("TIM3", 29)], tim_regs(16)),
        ("TIM4", 0x40000800, "TIM", [("TIM4", 30)], "TIM3"),
        ("TIM5", 0x40000C00, "TIM", [("TIM5", 50)], "TIM2"),
-       ("TIM6", 0x40001000, "TIM", [("TIM6_DAC", 54)], "TIM3"),
-       ("TIM7", 0x40001400, "TIM", [("TIM7", 55)], "TIM3")]
+       ("TIM6", 0x40001000, "TIM", [("TIM6_DAC", 54)], BASIC_TIM_REGS),
+       ("TIM7", 0x40001400, "TIM", [("TIM7", 55)], "TIM6")]
 
 NVIC = ("NVIC", 0xE000E100, "NVIC", [],
         [(f"ISER{i}", 0x00 + 4 * i, 0, [f("SETENA", 0, 32, mwv="oneToSet")]) for i in range(3)] +
